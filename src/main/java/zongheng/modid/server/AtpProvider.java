@@ -71,19 +71,9 @@ final class AtpProvider implements Atp.Provider {
 		}
 
 		long revision = snapshot.revision();
-		// Drop obsolete bindings first, including stops on severed sections.
-		for (EntryType type : List.of(EntryType.STATION, EntryType.ROAD)) {
-			String prefix = root + (type == EntryType.STATION ? "station/" : "road/");
-			for (String id : new ArrayList<>(p.registered.keySet())) {
-				if (!id.startsWith(prefix) || desired.containsKey(id)) continue;
-				if (existing.containsKey(id)) {
-					var result = AdvancedTeleportApi.tryUnregister(server, type, id);
-					if (!result.accepted() && result.code() != AtpCode.NOT_FOUND) return result.format() + " · 待撤回 " + id;
-					revision = result.revision();
-				}
-				p.registered.remove(id);
-			}
-		}
+		// Switch the new geometry atomically before removing superseded records.
+		// Keep a durable identifier/content receipt across the API call.
+		String rejected=null;
 		if (!roads.isEmpty()) {
 			var batch = new RegistrationBatch(List.of(), roads, stations, List.of());
 			if (!desired.equals(p.registered)) {
@@ -92,13 +82,39 @@ final class AtpProvider implements Atp.Provider {
 			}
 			var result = AdvancedTeleportApi.tryRegisterBatch(server, batch);
 			p.pendingRegistration.clear();
-			if (!result.accepted()) return result.format() + " · 待同步 " + roads.size() + " 路段 " + stations.size() + " 站";
-			revision = result.revision();
-			p.registered.putAll(desired);
-			for (Station station : stations) {
-				var status = AdvancedTeleportApi.stationStatus(server, station.id());
-				if (status != StationStatus.ACTIVE) return "待同步 " + station.id() + " · " + status;
+			if (result.accepted()) {
+				revision = result.revision();
+				p.registered.putAll(desired);
+			} else {
+				rejected=result.format()+" · 待同步 "+roads.size()+" 路段 "+stations.size()+" 站";
+				// Never remove a functioning old service just because a replacement was rejected.
+				if (p.faults.isEmpty()) return rejected;
 			}
+		}
+		// Confirmed interruptions must not remain traversable if a replacement batch failed.
+		Set<String> stale=new LinkedHashSet<>();
+		for (var entry:p.registered.entrySet()) {
+			var wanted=desired.get(entry.getKey());
+			if (wanted==null || rejected!=null && !entry.getValue().equals(wanted)) stale.add(entry.getKey());
+		}
+		if (rejected!=null) for (var stop:snapshot.stations())
+			if (p.registered.containsKey(stop.id()) && stale.contains(stop.roadId())) stale.add(stop.id());
+		for (EntryType type : List.of(EntryType.STATION, EntryType.ROAD)) {
+			String prefix = root + (type == EntryType.STATION ? "station/" : "road/");
+			for (String id : stale) {
+				if (!id.startsWith(prefix)) continue;
+				if (existing.containsKey(id)) {
+					var result = AdvancedTeleportApi.tryUnregister(server, type, id);
+					if (!result.accepted() && result.code() != AtpCode.NOT_FOUND) return result.format() + " · 待撤回 " + id;
+					revision = result.revision();
+				}
+				p.registered.remove(id);
+			}
+		}
+		if (rejected!=null) return rejected;
+		for (Station station : stations) {
+			var status = AdvancedTeleportApi.stationStatus(server, station.id());
+			if (status != StationStatus.ACTIVE) return "待同步 " + station.id() + " · " + status;
 		}
 		p.checkedRevision = revision;
 		p.atpRevision = revision;

@@ -60,7 +60,7 @@ public final class ZonghengClient implements ClientModInitializer {
 			}
 		});
 		WorldRenderEvents.AFTER_ENTITIES.register(context -> {
-			if (editor != null && editor.projection && editor.scene != null) editor.scene.project(context);
+			if (editor != null && editor.projection && editor.scene != null) editor.project(context);
 		});
 	}
 

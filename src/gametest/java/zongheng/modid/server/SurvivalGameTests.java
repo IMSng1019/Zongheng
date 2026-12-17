@@ -18,6 +18,41 @@ import java.util.*;
 
 public class SurvivalGameTests implements FabricGameTest {
 	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=100)
+	public void interruptedBatchAndClaims(TestContext test) throws Exception {
+		var world=test.getWorld();
+		var a=test.getAbsolutePos(new BlockPos(1,1,1)).withY(206);
+		var actor=player(world,"Partner",false,a);
+		var config=new Config();
+		var store=new Store(Path.of("batch-checks",UUID.randomUUID().toString()));
+		var p=new Project();
+		p.owner=actor.getUuid();
+		p.stage=Stage.BUILDING;
+		p.dimension=world.getRegistryKey().getValue().toString();
+		p.version=1;
+		p.plan=new Plan(List.of(new Cell(a,Blocks.STONE.getDefaultState(),"基础",false,false),
+			new Cell(a.south(),Blocks.STONE.getDefaultState(),"基础",false,false)),List.of(),List.of(),List.of(),List.of());
+		try (var rule=Claims.register(zongheng.modid.Zongheng.id("test_claim"),(w,user,pos)->!pos.equals(a))) {
+			test.assertTrue(!Site.permit(config,world,actor,p.dimension,a),"未遵守领地规则");
+		}
+		test.assertTrue(Site.permit(config,world,actor,p.dimension,a),"撤销领地规则后未恢复权限");
+		p.ledger.give(p.owner,"minecraft:stone",2);
+		store.data.projects.put(p.id,p);
+		store.write(p.file(),p.plan);
+		store.save();
+		for (var c:p.plan.cells()) p.prepared.add(c.pos().asLong());
+		store.progress(p);
+		world.setBlockState(a,Blocks.STONE.getDefaultState(),2);
+		var recovered=new Store(store.dir);
+		var q=recovered.data.projects.get(p.id);
+		var construction=new Construction(config,recovered);
+		test.assertTrue(construction.reconcile(q,world,2) && construction.reconcile(q,world,2),"复核未结束");
+		q.ledger.settle(recovered.data.refunds);
+		test.assertTrue(q.ledger.consumed().get("minecraft:stone")==1 &&
+			recovered.data.refunds.get(q.owner).get("minecraft:stone")==1,"应只扣已落地的一格");
+		test.complete();
+	}
+
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=100)
 	public void privacyConflictsAndPendingRefund(TestContext test) throws Exception {
 		var world=test.getWorld();
 		var pos=test.getAbsolutePos(new BlockPos(2,2,2));

@@ -13,7 +13,12 @@ public final class Model {
 	public record Issue(BlockPos pos, String reason, boolean blocking) {}
 	public record Filter(BlockPos pos, String label) {}
 	public record Plan(List<Cell> cells, List<Issue> issues, List<Filter> filters, List<BlockPos> centers, List<BlockPos> supports,
-			List<BlockPos> junctions, Map<String,Integer> extensionCost) {
+			List<BlockPos> junctions, Map<String,Integer> extensionCost, Map<Long,List<BlockPos>> stationStops) {
+		public Plan(List<Cell> cells, List<Issue> issues, List<Filter> filters, List<BlockPos> centers, List<BlockPos> supports,
+				List<BlockPos> junctions, Map<String,Integer> extensionCost) {
+			this(cells, issues, filters, centers, supports, junctions, extensionCost, Map.of());
+		}
+
 		public Plan(List<Cell> cells, List<Issue> issues, List<Filter> filters, List<BlockPos> centers, List<BlockPos> supports,
 				List<BlockPos> junctions) {
 			this(cells, issues, filters, centers, supports, junctions, Map.of());
@@ -26,6 +31,7 @@ public final class Model {
 		public Plan {
 			if (junctions == null) junctions = List.of();
 			if (extensionCost == null) extensionCost = Map.of();
+			if (stationStops == null) stationStops = Map.of();
 		}
 	}
 
@@ -44,7 +50,7 @@ public final class Model {
 	// Material keys are item IDs. Positions in sets are BlockPos.asLong().
 	public record View(Summary info, Plan plan, Draft before, Map<String,Integer> previous, Map<String,Integer> need,
 		Map<String,Integer> given, Map<String,Integer> mine, Set<Long> keep, Set<Long> blocked, Set<Long> unknown,
-		Set<Long> underwater, int added, int released) {}
+		Set<Long> underwater, int added, int released, List<Cell> beforeCells) {}
 	public record Reply(Action action, String message, boolean op, List<Summary> projects, List<Preset> presets, View view,
 		Map<String,Integer> refunds, Map<String,byte[]> files, List<String> edits) {}
 }

@@ -18,10 +18,27 @@ final class Junction {
 
 	private Junction() {}
 
+	static boolean looksStandard(Analysis a) {
+		var size = a.region.size();
+		if (size.getX() != 25 || size.getY() != 7 || size.getZ() != 25) return false;
+		// A damaged copy must not silently lose its filter kit and pricing.
+		for (var original : Reference.MACHINES) {
+			int common = 0;
+			for (var cell : original.entrySet()) {
+				if (a.blocks.get(cell.getKey()) == cell.getValue() && ++common >= 1200) return true;
+			}
+		}
+		return false;
+	}
+
+	static boolean matches(Map<BlockPos, BlockState> blocks) {
+		return Reference.MACHINES.contains(blocks);
+	}
+
 	static Map<BlockPos, String> filters(Template template) {
 		if (template.sizeX() != 25 || template.sizeY() != 7 || template.sizeZ() != 25 ||
 				template.ports().size() != 4 || template.blocks().size() != 1532) return Map.of();
-		if (!Reference.MACHINES.contains(template.blocks())) return Map.of();
+		if (!matches(template.blocks())) return Map.of();
 		Map<BlockPos, String> result = new LinkedHashMap<>();
 		for (Port port : template.ports()) {
 			if (port.center().getY() != 6 || !port.center().offset(port.outward(), -12).equals(PIVOT.up(6))) return Map.of();
@@ -40,8 +57,8 @@ final class Junction {
 		static final List<Map<BlockPos, BlockState>> MACHINES = variants();
 
 		private static List<Map<BlockPos, BlockState>> variants() {
-			var blocks = Templates.defaults().stream().filter(t -> t.name().equals("红石路口（默认直行）"))
-					.findFirst().orElseThrow().blocks();
+			String file = "红石路口（默认直行）.litematic";
+			var blocks = new BlueprintReader().read(file, Templates.resource(file)).get(0).blocks();
 			List<Map<BlockPos, BlockState>> variants = new java.util.ArrayList<>();
 			for (BlockRotation rotation : BlockRotation.values()) {
 				Map<BlockPos, BlockState> rotated = new LinkedHashMap<>();

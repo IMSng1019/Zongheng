@@ -23,7 +23,13 @@ final class Site implements Terrain {
 	final Map<Long,Integer> surface = new HashMap<>();
 	final Map<Long,Set<Direction>> joins = new HashMap<>();
 	final Map<Project,Set<BlockPos>> intersections=new IdentityHashMap<>();
-	final List<Long> columns = new ArrayList<>();
+	final List<BlockPos> columns = new ArrayList<>();
+	final Set<Long> flooded=new HashSet<>();
+	final Map<Long,BitSet> solids = new HashMap<>();
+	final List<Map<Long,Cell>> reserved = new ArrayList<>();
+	final double west, east, north, south;
+	final int top;
+	int level;
 	final List<BlockPos> probes=new ArrayList<>();
 	Set<Long> explored=Set.of();
 	final Set<Long> seen;
@@ -38,7 +44,27 @@ final class Site implements Terrain {
 		this.config=config;
 		this.projects=projects;
 		this.floor=world.getBottomY();
+		top=world.getTopY();
+		var border=world.getWorldBorder();
+		west=border.getBoundWest();
+		east=border.getBoundEast();
+		north=border.getBoundNorth();
+		south=border.getBoundSouth();
 		seen=p.surveyed;
+	}
+
+	public boolean wet(int x,int z) { return flooded.contains(BlockPos.asLong(x,0,z)); }
+	public boolean solid(BlockPos pos) {
+		var bits=solids.get(BlockPos.asLong(pos.getX(),0,pos.getZ()));
+		return bits!=null && pos.getY()>=floor && bits.get(pos.getY()-floor);
+	}
+
+	public boolean blocked(BlockPos pos) {
+		if (pos.getY()<floor || pos.getY()>=top || pos.getX()<west || pos.getX()>=east ||
+				pos.getZ()<north || pos.getZ()>=south) return true;
+		for (var box:config.protectedAreas) if (box.contains(p.dimension,pos)) return true;
+		for (var index:reserved) if (index.containsKey(pos.asLong())) return true;
+		return false;
 	}
 
 	public int bottom() { return floor; }
@@ -60,6 +86,7 @@ final class Site implements Terrain {
 			line(corner,to,n==1 && same(from,corner),n==points.size()-1);
 		}
 		for (Project other:projects) {
+			if (other.active() && !other.id.equals(p.id) && other.dimension.equals(p.dimension)) reserved.add(other.index());
 			if (!compatible(other)) continue;
 			List<BlockPos> centers=other.plan.centers();
 			for (int n=1;n<centers.size();n++) {
@@ -87,7 +114,9 @@ final class Site implements Terrain {
 		if (length==0) return;
 		for (int n=first?-128:0;n<=length+(last?128:0);n++) {
 			if (n>=0 && n<=length && a.getY()==b.getY()) probes.add(a.add(dx*n,0,dz*n));
-			for (int d=-5;d<=5;d++) columns.add(BlockPos.asLong(a.getX()+dx*n-dz*d,0,a.getZ()+dz*n+dx*d));
+			int y=a.getY()+(int)Math.round((b.getY()-a.getY())*Math.max(0,Math.min(1,(double)n/length)));
+			int radius=(first && Math.abs(n)<=5 || last && Math.abs(n-length)<=5)?32:5;
+			for (int d=-radius;d<=radius;d++) columns.add(new BlockPos(a.getX()+dx*n-dz*d,y,a.getZ()+dz*n+dx*d));
 		}
 	}
 
@@ -112,15 +141,32 @@ final class Site implements Terrain {
 	}
 
 	boolean capture(int budget) {
-		while (i<columns.size() && budget-->0) {
-			long key=columns.get(i);
-			BlockPos pos=BlockPos.fromLong(key);
+		while (i<columns.size() && budget>0) {
+			BlockPos pos=columns.get(i);
+			long key=BlockPos.asLong(pos.getX(),0,pos.getZ());
 			int state=available(pos);
 			if (state<0) return false;
+			if (level==0) budget--;
 			if (state>0 && !surface.containsKey(key)) {
 				int y=world.getTopY(Heightmap.Type.OCEAN_FLOOR,pos.getX(),pos.getZ())-1;
 				surface.put(key,y<floor?VOID:y);
+				if (y>=floor && !world.getFluidState(pos.withY(y+1)).isEmpty()) flooded.add(key);
+				if (y>=floor && world.getBlockState(pos.withY(y)).isSolidBlock(world,pos.withY(y)))
+					solids.computeIfAbsent(key,k->new BitSet()).set(y-floor);
 			}
+			// Only sample actual blocks near the future passage, never export block identities.
+			if (state>0) {
+				int upper=Math.min(surface.get(key), Math.min(top-1,pos.getY()+8));
+				if (level==0) level=Math.max(floor,pos.getY()-6)-floor+1;
+				while (level+floor-1<=upper) {
+					if (budget--<=0) return false;
+					BlockPos probe=pos.withY(level+floor-1);
+					if (world.getBlockState(probe).isSolidBlock(world,probe))
+						solids.computeIfAbsent(key,k->new BitSet()).set(level-1);
+					level++;
+				}
+			}
+			level=0;
 			i++;
 		}
 		while (i>=columns.size() && i<columns.size()+probes.size() && budget>0) {
@@ -171,7 +217,7 @@ final class Site implements Terrain {
 		Material.extra(state).forEach((item,n)->bill.merge(id(item),n,Integer::sum));
 	}
 
-	static final Map<String,Integer> KIT=Map.of("minecraft:name_tag",2,"minecraft:stone_button",21);
+	static final Map<String,Integer> KIT=Map.of("minecraft:name_tag",23);
 
 	static boolean matches(Cell c, BlockState existing) {
 		return existing==c.state() || c.state().isAir() && existing.isAir();
@@ -185,7 +231,7 @@ final class Site implements Terrain {
 		if (world.isOutOfHeightLimit(pos) || !world.getWorldBorder().contains(pos) || !world.canPlayerModifyAt(player,pos)
 				|| !player.canModifyAt(world,pos) || !player.getAbilities().allowModifyWorld) return false;
 		for (var box:cfg.protectedAreas) if (box.contains(dimension,pos)) return false;
-		return true;
+		return Claims.allow(world,player,pos);
 	}
 
 	private void problem(BlockPos pos,String reason) {
@@ -211,6 +257,7 @@ final class Site implements Terrain {
 		p.keep=new HashSet<>();
 		p.blocked=new HashSet<>();
 		p.unknown=new HashSet<>();
+		p.underwater.clear();
 		p.problems=new ArrayList<>();
 		if (p.before==null) p.previous=p.need;
 		p.need=p.ledger.consumed();

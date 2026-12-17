@@ -10,6 +10,7 @@ import zongheng.modid.template.Templates;
 
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 
 import static zongheng.modid.Model.Action.*;
 
@@ -23,14 +24,18 @@ final class Editor extends ToolScreen {
 	private enum Drag { IDLE, HEIGHT, POINT, PAN, ROTATE }
 	final String dimension;
 	private final MapCamera cam = new MapCamera();
-	private final Map<String,List<Template>> sets = new HashMap<>();
+	private final Map<String,List<Template>> sets = new LinkedHashMap<>(4,.75f,true);
+	private String decoding;
 	private final ArrayDeque<Draft> undo = new ArrayDeque<>();
 	private final List<Point> points = new ArrayList<>();
 	private final Map<Long,String> names = new HashMap<>();
 	private final Map<String,String> choices = new HashMap<>();
 	private String route = "新线路", preset = "default";
 	private int gauge, selected = -1, cut = Integer.MAX_VALUE;
-	private boolean segment, dirty, showSurface = true, detailed, clearances, old = true;
+	private boolean segment, dirty, showSurface = true, detailed, clearances;
+	private Compare compare = Compare.CURRENT;
+	private enum Compare { CURRENT, BEFORE, CHANGES }
+	private Blueprint prior, changes;
 	private Drag drag = Drag.IDLE;
 	private double dragStart;
 	private int startY;
@@ -43,6 +48,7 @@ final class Editor extends ToolScreen {
 	private int countdown;
 	private int refreshIn=100;
 	private Request pending;
+	private Request queued;
 	private long since;
 	private String feedback = "";
 	private String download;
@@ -72,6 +78,13 @@ final class Editor extends ToolScreen {
 
 	private void perform(Request r) {
 		if (pending != null) {
+			// Preserve a single explicit edit while a background request is still in flight.
+			if (queued==null && (pending.action()==PREVIEW || pending.action()==LIST)
+					&& (r.action()==SAVE || r.action()==SUBMIT || r.action()==AMEND)) {
+				queued=r;
+				toast("已排队，当前请求完成后发送");
+				return;
+			}
 			toast("正在等待服务端响应");
 			return;
 		}
@@ -79,6 +92,7 @@ final class Editor extends ToolScreen {
 		since = System.currentTimeMillis();
 		try {
 			ZonghengClient.send(r);
+			if (r.draft()!=null) countdown=0;
 		} catch (RuntimeException e) {
 			pending = null;
 			toast("发送失败 · " + e.getMessage());
@@ -92,16 +106,24 @@ final class Editor extends ToolScreen {
 	}
 
 	void send(Action action, String text) {
+		if (action==PREVIEW && !mayReplan()) action=CHECK;
 		Draft data = switch (action) {
 			case PREVIEW, SAVE, SUBMIT, AMEND -> draft();
 			default -> null;
 		};
-		if (data != null) countdown = 0;
+		if (data!=null && data.points().stream().anyMatch(p->!valid(p.pos()))) {
+			toast("控制点越过世界边界或高度限制，请修改后重试");
+			return;
+		}
 		perform(new Request(action, project == null ? "" : project.id(), project == null ? 0 : project.version(),
 			data, text, Map.of(), List.of()));
 	}
 
 	private void presetAction(Action action, String id, boolean inspect) {
+		if (action==DOWNLOAD && decoding!=null) {
+			toast("正在校验模板，请稍候");
+			return;
+		}
 		if (pending != null) {
 			toast("请等待上一项操作完成");
 			return;
@@ -121,9 +143,17 @@ final class Editor extends ToolScreen {
 	public void tick() {
 		if (pending != null && System.currentTimeMillis() - since > 90000) {
 			pending = null;
+			queued = null;
 			toast("操作超时，请刷新工程确认状态");
 		}
 		if (pending != null || modal() || drag != Drag.IDLE) return;
+		if (queued!=null) {
+			Request next=queued;
+			queued=null;
+			if (next.draft().equals(draft())) perform(next);
+			else toast("草稿已变更，请重新确认操作");
+			return;
+		}
 		if (countdown==-1 && !dirty) { countdown=0; send(GET); }
 		else if (countdown > 0 && --countdown == 0 && points.size() >= 2) send(PREVIEW);
 		else if (tab==Tab.WORK && project!=null && !dirty &&
@@ -150,18 +180,8 @@ final class Editor extends ToolScreen {
 		feedback = Objects.requireNonNullElse(r.message(), "");
 		if (!feedback.isEmpty() && (r.action() != PREVIEW || r.view() == null)) toast(feedback);
 		if (workshop != null && client.currentScreen == workshop) workshop.toast(feedback);
-		if (r.action() == DOWNLOAD && r.files() != null && !r.files().isEmpty()) {
-			try {
-				sets.put(download, Templates.read(r.files(), r.edits()));
-				if (inspecting && client.currentScreen == this) {
-					var item = find(download);
-					workshop = new Workshop(this, item == null ? "套装" : item.title(), r.files(), r.edits(), item != null && item.mine());
-					client.setScreen(workshop);
-				}
-			} catch (IllegalArgumentException e) {
-				toast("读取失败 · " + e.getMessage());
-			}
-		}
+		if (r.action() == DOWNLOAD && r.files() != null && !r.files().isEmpty())
+			decode(download, inspecting, r.files(), r.edits());
 		if (r.action() == UPLOAD && r.presets() != null && workshop != null && client.currentScreen == workshop) {
 			for (Preset p : r.presets()) {
 				if (p.mine() && p.title().equals(sent.text()) && !knownPresets.contains(p.id())) {
@@ -173,9 +193,12 @@ final class Editor extends ToolScreen {
 			}
 		}
 		if (r.view() == null) return;
-		if (r.action() == PREVIEW && !draft().equals(sent.draft())) return;
+		if (r.action() == PREVIEW && (!mayReplan() || !draft().equals(sent.draft()))) return;
 		view = r.view();
 		scene = new Blueprint(view);
+		prior=null;
+		changes=null;
+		compare=Compare.CURRENT;
 		obstacles = new ArrayList<>(view.blocked());
 		unexplored = new ArrayList<>(view.unknown());
 		junctions = new LinkedHashMap<>();
@@ -204,6 +227,30 @@ final class Editor extends ToolScreen {
 		}
 	}
 
+	private void decode(String id,boolean inspect,Map<String,byte[]> files,List<String> edits) {
+		decoding=id;
+		var mc=client;
+		CompletableFuture.supplyAsync(() -> Templates.read(files,edits)).whenCompleteAsync((items,bad)->{
+			decoding=null;
+			if (bad!=null) {
+				toast("读取失败 · "+bad.getCause().getMessage());
+				return;
+			}
+			sets.put(id,items);
+			while (sets.size()>4) {
+				String evict=sets.keySet().stream().filter(k->!k.equals("default") && !k.equals(preset)).findFirst().orElseThrow();
+				sets.remove(evict);
+			}
+			if (inspect && mc.currentScreen==this) {
+				var item=find(id);
+				if (item==null) return;
+				var inspectScreen=new Workshop(this,item.title(),files,edits,item.mine(),items);
+				if (item.mine()) workshop=inspectScreen;
+				mc.setScreen(inspectScreen);
+			}
+		},mc);
+	}
+
 	private Draft draft() {
 		return new Draft(route,preset,gauge,List.copyOf(points),Map.copyOf(choices),Map.copyOf(names));
 	}
@@ -213,7 +260,7 @@ final class Editor extends ToolScreen {
 		preset = d.preset();
 		gauge = d.width();
 		points.clear();
-		points.addAll(d.points());
+		for (Point p:d.points()) points.add(new Point(p.pos(),p.station(),p.xFirst(),Objects.requireNonNullElse(p.junction(),"")));
 		names.clear();
 		names.putAll(d.names());
 		choices.clear();
@@ -234,7 +281,17 @@ final class Editor extends ToolScreen {
 		cam.zoom = Math.max(9, cam.zoom);
 	}
 
+	private boolean mayReplan() {
+		return dirty || project==null || project.stage()==Stage.DRAFT || project.stage()==Stage.RETURNED;
+	}
+
+	private boolean valid(BlockPos p) {
+		return client.world!=null && !client.world.isOutOfHeightLimit(p)
+			&& client.world.getWorldBorder().contains(p) && BlockPos.fromLong(p.asLong()).equals(p);
+	}
+
 	private boolean editing() {
+		if (queued!=null || compare!=Compare.CURRENT) return false;
 		if (pending != null && pending.action() != PREVIEW && pending.action() != LIST) return false;
 		if (project == null) return true;
 		if (op && project.stage() == Stage.REVIEW) return true;
@@ -254,8 +311,15 @@ final class Editor extends ToolScreen {
 			toast("当前版本只读，或操作尚未结束");
 			return;
 		}
-		checkpoint();
-		edit.run();
+		Draft original=draft();
+		try {
+			edit.run();
+		} catch (IllegalArgumentException bad) {
+			toast("输入无效 · "+bad.getMessage());
+			return;
+		}
+		undo.push(original);
+		while (undo.size()>80) undo.removeLast();
 		changed();
 	}
 
@@ -263,6 +327,9 @@ final class Editor extends ToolScreen {
 		dirty = true;
 		scene = null;
 		view = null;
+		prior=null;
+		changes=null;
+		compare=Compare.CURRENT;
 		junctions = Map.of();
 		countdown = 7;
 	}
@@ -274,7 +341,7 @@ final class Editor extends ToolScreen {
 	}
 
 	private void leaveDraft(Runnable next) {
-		if (pending != null) toast("请等待服务端响应");
+		if (pending != null || queued!=null) toast("请等待服务端响应");
 		else if (dirty) confirm("此操作会放弃未保存的编辑，继续？", next);
 		else next.run();
 	}
@@ -294,6 +361,8 @@ final class Editor extends ToolScreen {
 	}
 
 	private void add(BlockPos pos, int at) {
+		if (!valid(pos)) { toast("坐标越过世界边界或高度限制"); return; }
+		if (points.size()>=256) { toast("单项工程最多 256 个控制点"); return; }
 		change(() -> {
 			points.add(at,new Point(pos,false,true,""));
 			selected = at;
@@ -302,6 +371,7 @@ final class Editor extends ToolScreen {
 	}
 
 	private void move(int i, BlockPos to) {
+		if (!valid(to)) throw new IllegalArgumentException("坐标越过世界边界或高度限制");
 		Point p = points.get(i);
 		if (!p.junction().isEmpty()) {
 			names.remove(p.pos().asLong());
@@ -312,13 +382,14 @@ final class Editor extends ToolScreen {
 
 	private void height(int y) {
 		if (selected < 0) return;
+		if (client.world.isOutOfHeightLimit(y)) throw new IllegalArgumentException("本维度 Y 范围 "+client.world.getBottomY()+" 至 "+(client.world.getTopY()-1));
 		move(selected, points.get(selected).pos().withY(y));
 		if (segment && selected + 1 < points.size()) move(selected + 1, points.get(selected+1).pos().withY(y));
 	}
 
 	private void delete() {
 		if (selected >= 0) change(() -> {
-			points.remove(selected);
+			names.remove(points.remove(selected).pos().asLong());
 			selected = Math.min(selected,points.size()-1);
 			segment = false;
 		});
@@ -341,6 +412,26 @@ final class Editor extends ToolScreen {
 		return horizontal ? new BlockPos(b.getX(),y,a.getZ()) : new BlockPos(a.getX(),y,b.getZ());
 	}
 
+	void project(net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext context) {
+		scene.project(context,clearances,cut);
+	}
+
+	private void compare(Compare mode) {
+		if (mode==Compare.CURRENT) {
+			compare=mode;
+			return;
+		}
+		if (view.beforeCells()==null || view.beforeCells().isEmpty()) {
+			toast("上一版只有控制线记录");
+			return;
+		}
+		if (mode==Compare.BEFORE && prior==null) prior=new Blueprint(view.beforeCells());
+		if (mode==Compare.CHANGES && changes==null)
+			changes=Blueprint.differences(view.beforeCells(),view.plan().cells());
+		compare=mode;
+		if (mode==Compare.CHANGES) toast("绿新增 · 红撤出 · 黄替换，含净空");
+	}
+
 	@Override
 	void draw() {
 		cam.layout(mapW,mapH);
@@ -349,13 +440,19 @@ final class Editor extends ToolScreen {
 		if (showSurface) Blueprint.surface(this,cam);
 		cam.grid(g);
 		hint = "左键增点或拖动 · 右键平移 · 滚轮缩放 · 3D 左拖旋转";
-		if (scene != null) scene.render(this,cam,detailed,cut,clearances);
+		Blueprint shown=switch(compare) {
+			case BEFORE -> prior;
+			case CHANGES -> changes;
+			case CURRENT -> scene;
+		};
+		if (shown != null) shown.render(this,cam,detailed && compare!=Compare.CHANGES,cut,clearances || compare==Compare.CHANGES);
 		g.getMatrices().push();
 		g.getMatrices().translate(0,0,350);
-		if (old && view != null && view.before() != null) lines(view.before().points(), true);
-		lines(points, false);
-		for (int i = 0; i < points.size(); i++) {
-			Point p = points.get(i);
+		if (compare!=Compare.CURRENT) lines(view.before().points(), true);
+		if (compare!=Compare.BEFORE) lines(points, false);
+		List<Point> displayed=compare==Compare.BEFORE ? view.before().points() : points;
+		for (int i = 0; i < displayed.size(); i++) {
+			Point p = displayed.get(i);
 			int a = cam.px(p.pos()), b = cam.py(p.pos());
 			int color = i == selected ? GOLD : p.station() ? Blueprint.KEEP : WHITE;
 			g.fill(a-4,b-4,a+5,b+5,INK);
@@ -367,7 +464,7 @@ final class Editor extends ToolScreen {
 				text("Y " + p.pos().getY(),a+5,b-26,GOLD);
 			}
 		}
-		for (var e : junctions.entrySet()) {
+		if (compare==Compare.CURRENT) for (var e : junctions.entrySet()) {
 			int a = cam.px(e.getKey()), b = cam.py(e.getKey());
 			g.drawBorder(a-6,b-6,13,13,GOLD);
 			text(e.getValue().isBlank() ? "命名" : e.getValue(),a+7,b-8,GOLD);
@@ -383,6 +480,7 @@ final class Editor extends ToolScreen {
 		int y = height - FOOT - 15;
 		String location = cam.ground(mx,my,layer()).toShortString();
 		String caption = pending != null ? "正在同步…" : cam.inside(mx,my) ? location : dimension;
+		if (compare!=Compare.CURRENT) caption=compare==Compare.BEFORE ? "上一版 · 只读" : "绿新增 · 红撤出 · 黄替换";
 		g.fill(0,y,mapW,y+15,0xbd0b1418);
 		text(shorten(caption,mapW-44), 5,y+4,MUTED);
 		text("北", (int)cam.sx(cam.x,cam.z-13/cam.zoom)-mapW/2+mapW-22,
@@ -393,6 +491,7 @@ final class Editor extends ToolScreen {
 		button(5+b,HEADER+4,b,"全线",false,this::fit);
 		button(6+2*b,HEADER+4,b,"投影",projection,() -> projection=!projection);
 		button(7+3*b,HEADER+4,b,detailed ? "模型" : "状态",detailed,() -> detailed=!detailed);
+		if (compare!=Compare.CURRENT) button(4,HEADER+24,68,"返回当前版",true,()->compare(Compare.CURRENT));
 		text(shorten(route + (dirty ? " *" : ""), mapW-55),52,8,WHITE);
 		int step = (sideW-8)/3;
 		for (Tab t : Tab.values()) {
@@ -445,6 +544,10 @@ final class Editor extends ToolScreen {
 		if (!cam.inside(x,y)) return false;
 		if (button!=0) {
 			drag = Drag.PAN;
+			return true;
+		}
+		if (compare!=Compare.CURRENT) {
+			drag=cam.orbit ? Drag.ROTATE : Drag.PAN;
 			return true;
 		}
 		if (editing() && cam.orbit && selected>=0 && hit(x,y,points.get(selected).pos(),-23)) {
@@ -505,12 +608,15 @@ final class Editor extends ToolScreen {
 			case PAN -> cam.pan(dx,dy);
 			case POINT -> {
 				if (selected>=0 && editing()) {
-					move(selected,cam.ground(x,y,layer()));
+					var target=cam.ground(x,y,layer());
+					if (!valid(target)) { toast("控制点超出世界边界"); return true; }
+					move(selected,target);
 					changed();
 				}
 			}
 			case HEIGHT -> {
-				height(startY+(int)Math.round((dragStart-y)/Math.max(2,cam.zoom*.7)));
+				int next=startY+(int)Math.round((dragStart-y)/Math.max(2,cam.zoom*.7));
+				height(Math.max(client.world.getBottomY(),Math.min(client.world.getTopY()-1,next)));
 				changed();
 			}
 			case IDLE -> { return false; }
@@ -546,6 +652,8 @@ final class Editor extends ToolScreen {
 			row(gaugeName(gauge)+" · 点击切换",() -> change(() -> {
 				gauge = gauge==0 ? 5 : gauge==5 ? 7 : 0;
 				choices.clear();
+				names.clear();
+				points.replaceAll(p -> new Point(p.pos(),p.station(),p.xFirst(),""));
 			}));
 			pair("精确加点",() -> input("追加控制点 · X Y Z",client.player.getBlockPos().toShortString(),
 				s -> add(parse(s),points.size())), "脚下加点",() -> add(client.player.getBlockPos(),points.size()));
@@ -562,8 +670,10 @@ final class Editor extends ToolScreen {
 					row("第 "+(n+1)+" 段 · 先沿 "+(a.xFirst() ? "X" : "Z"),() -> change(() ->
 						points.set(n,new Point(a.pos(),a.station(),!a.xFirst(),a.junction()))));
 				}
-				pair(p.station() ? "移除车站" : "设为车站", () -> change(() ->
-					points.set(i,new Point(p.pos(),!p.station(),p.xFirst(),""))), "删除点",this::delete);
+				pair(p.station() ? "移除车站" : "设为车站", () -> change(() -> {
+					points.set(i,new Point(p.pos(),!p.station(),p.xFirst(),""));
+					names.remove(p.pos().asLong());
+				}), "删除点",this::delete);
 				if (gauge==0) {
 					row(p.junction().isEmpty() ? "设为红石路口" : "路口 · " + p.junction(),() -> renameJunction(p.pos()));
 					if (!p.junction().isEmpty()) {
@@ -611,6 +721,7 @@ final class Editor extends ToolScreen {
 
 	private void presetsTab() {
 		label("使用 · " + presetName(),GOLD);
+		if (decoding!=null) label("正在识别模板…",MUTED);
 		pair("导入校正",this::openWorkshop,"刷新",this::refresh);
 		if (sets.containsKey(preset)) {
 			label("变体 · 再点恢复自动",TEAL);
@@ -635,8 +746,7 @@ final class Editor extends ToolScreen {
 			});
 			if ("default".equals(p.id())) {
 				row("查看 31 份原件",() -> {
-					workshop = new Workshop(this,p.title(),Map.of(),List.of(),false);
-					client.setScreen(workshop);
+					client.setScreen(new Workshop(this,p.title(),Map.of(),List.of(),false));
 				});
 			} else row("检查接口与模型",() -> presetAction(DOWNLOAD,p.id(),true));
 			if (p.mine() && !p.published() && !p.pending()) row("申请公开",() -> confirm("申请将这个版本公开？",() -> presetAction(PUBLISH,p.id(),false)));
@@ -654,7 +764,7 @@ final class Editor extends ToolScreen {
 		label("绿色保留 · 红色手拆",Blueprint.KEEP);
 		label("紫色推导 · 蓝色留空",Blueprint.AUTO);
 		label("灰色待勘察",MUTED);
-		if (editing() && points.size()>=2) row("重新勘察与预览",true,() -> send(PREVIEW));
+		if (editing() && mayReplan() && points.size()>=2) row("重新勘察与预览",true,() -> send(PREVIEW));
 		else if (project!=null && (project.mine() || op || project.invited())
 			&& project.stage()!=Stage.BUILDING && project.stage()!=Stage.BUILT) row("复核工程",true,() -> send(CHECK));
 		if (!feedback.isEmpty()) paragraph(feedback,GOLD);
@@ -675,7 +785,11 @@ final class Editor extends ToolScreen {
 			if (issue.reason().contains("建议延至") && points.size()>=2 && editing()) {
 				int end=points.size()-1;
 				int n=issue.reason().startsWith("起点") ? 0 : end;
-				row((n==0?"起点":"终点")+"延长至建议岸线",() -> confirm("移动至 "+p.toShortString()+" 并重新核算？",() -> change(() -> move(n,p))));
+				boolean keep=issue.reason().contains("保留原端点");
+				row((n==0?"起点":"终点")+"延长至建议岸线",() -> confirm((keep?"新增 ":"移动至 ")+p.toShortString()+" 并重新核算？",() -> {
+					if (keep) add(p,n==0?0:points.size());
+					else change(() -> move(n,p));
+				}));
 			}
 		}
 		int count=obstacles.size()+unexplored.size();
@@ -693,8 +807,11 @@ final class Editor extends ToolScreen {
 			row("路口 · "+e.getValue(),() -> locate(e.getKey()));
 			if (editing()) row("修改名称",() -> renameJunction(e.getKey()));
 		}
+		if (!view.plan().filters().isEmpty()) {
+			paragraph("预装普通命名牌共 "+(view.plan().filters().size()*23)+" 张。每个识别漏斗使用 2 张指令牌和 21 张命名占位牌，五槽数量为 2、6、5、5、5。",MUTED);
+		}
 		for (Filter filter:view.plan().filters()) {
-			label(filter.label()+" ×2 + 按钮 21",GOLD);
+			label(filter.label()+" ×2 + 占位 21",GOLD);
 			row(filter.pos().toShortString(),() -> locate(filter.pos()));
 		}
 	}
@@ -731,13 +848,14 @@ final class Editor extends ToolScreen {
 		}
 		if (project==null || project.mine() && editing() && (dirty || project.stage()==Stage.DRAFT || project.stage()==Stage.RETURNED)) {
 			if (project!=null && project.stage()!=Stage.DRAFT && project.stage()!=Stage.RETURNED)
-				row("另存改线版本",() -> confirm("确认替代旧版并结算余料？",() -> send(SAVE)));
+				row("另存改线版本",() -> confirm("保存当前改线方案？",() -> send(SAVE)));
 			else row("保存草稿",() -> send(SAVE));
 			row(op?"核准自建工程":"提交审批",true,() -> confirm("锁定本版并提交工程？",() -> send(SUBMIT)));
 		}
 		if (project==null) return;
 		if (view!=null && view.before()!=null) {
-			row("红线 · 上一版",old,() -> old=!old);
+			pair("上一版",()->compare(Compare.BEFORE),"逐格差异",()->compare(Compare.CHANGES));
+			if (compare!=Compare.CURRENT) row("返回当前版",true,()->compare(Compare.CURRENT));
 			label("原线路 "+view.before().points().size()+" 点",RED);
 			label("占地含净空 +"+view.added()+" / -"+view.released(),GOLD);
 			for (Point p:view.before().points()) row(p.pos().toShortString(),() -> locate(p.pos()));
@@ -826,6 +944,7 @@ final class Editor extends ToolScreen {
 			load(new Draft("新线路","default",0,List.of(),Map.of(),Map.of()));
 			project=null; view=null; scene=null; dirty=false; undo.clear(); junctions=Map.of();
 			countdown=0; cam.focus(client.player.getBlockPos()); cam.zoom=3;
+			prior=null; changes=null; compare=Compare.CURRENT;
 			tab(Tab.ROUTE);
 		}),"刷新",this::refresh);
 		if (catalog==null || catalog.projects()==null) return;

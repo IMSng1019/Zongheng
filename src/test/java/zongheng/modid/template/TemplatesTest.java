@@ -30,6 +30,7 @@ class TemplatesTest {
 	@Test void allBundledPhysicalInterfaces() {
 		assertEquals(31, Templates.defaults().size());
 		for (Template t : Templates.defaults()) {
+			assertTrue(t.problem().isEmpty(), t.name() + " " + t.problem());
 			if (List.of("直角弯（大）", "冰道车站").contains(t.name())) {
 				assertTrue(t.ports().isEmpty());
 				continue;

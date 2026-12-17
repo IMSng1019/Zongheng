@@ -6,8 +6,6 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.render.LightmapTextureManager;
 import net.minecraft.client.render.OverlayTexture;
-import net.minecraft.client.render.RenderLayer;
-import net.minecraft.client.render.WorldRenderer;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.ChunkPos;
 import net.minecraft.world.Heightmap;
@@ -24,6 +22,8 @@ final class Blueprint {
 	private final List<Cell> cells;
 	private final Map<Long,List<Cell>> chunks = new HashMap<>();
 	private final View view;
+	private Map<BlockPos,Integer> differences=Map.of();
+	private Map<BlockPos,Cell> replaced=Map.of();
 	private final List<Cell> visible = new ArrayList<>();
 	private boolean sampled;
 	private MapCamera.View last;
@@ -45,7 +45,33 @@ final class Blueprint {
 		template.blocks().forEach((pos,state) -> cells.add(new Cell(pos, state, template.name(), false, false)));
 	}
 
+	Blueprint(List<Cell> cells) {
+		this.view=null;
+		this.cells=cells;
+	}
+
+	static Blueprint differences(List<Cell> before,List<Cell> after) {
+		var delta=new Blueprint(new ArrayList<>());
+		delta.differences=new HashMap<>();
+		delta.replaced=new HashMap<>();
+		Map<BlockPos,Cell> old=new LinkedHashMap<>();
+		for (Cell c:before) old.put(c.pos(),c);
+		for (Cell c:after) {
+			Cell previous=old.remove(c.pos());
+			if (previous!=null && previous.state()==c.state() && previous.pier()==c.pier()) continue;
+			delta.cells.add(c);
+			delta.differences.put(c.pos(),previous==null ? KEEP : GOLD);
+			if (previous!=null) delta.replaced.put(c.pos(),previous);
+		}
+		for (Cell c:old.values()) {
+			delta.cells.add(c);
+			delta.differences.put(c.pos(),RED);
+		}
+		return delta;
+	}
+
 	int color(Cell cell) {
+		if (!differences.isEmpty()) return differences.get(cell.pos());
 		if (view != null) {
 			long key = cell.pos().asLong();
 			if (view.blocked().contains(key)) return RED;
@@ -60,6 +86,12 @@ final class Blueprint {
 	}
 
 	String description(Cell cell) {
+		if (!differences.isEmpty()) {
+			Cell was=replaced.get(cell.pos());
+			String prefix=was!=null ? was.state().getBlock().getName().getString()+" → "
+				: color(cell)==RED ? "撤出 " : "新增 ";
+			return prefix+cell.state().getBlock().getName().getString()+" · "+cell.pos().toShortString()+" · "+cell.source();
+		}
 		String role = switch (color(cell)) {
 			case RED -> "需手拆";
 			case UNKNOWN -> "待勘察";
@@ -152,32 +184,18 @@ final class Blueprint {
 		}
 	}
 
-	void project(WorldRenderContext context) {
-		if (view == null || !context.world().getRegistryKey().getValue().toString().equals(view.info().dimension())
-				|| context.consumers() == null) return;
-		var eye = context.camera().getPos();
-		int chunkX = (int) Math.floor(eye.x / 16), chunkZ = (int) Math.floor(eye.z / 16);
-		var matrices = context.matrixStack();
-		var buf = context.consumers().getBuffer(RenderLayer.getDebugFilledBox());
-		int remaining = 3200;
-		for (int ring = 0; ring <= 3; ring++) {
-			for (int x = -ring; x <= ring; x++) for (int z = -ring; z <= ring; z++) {
-				if (Math.max(Math.abs(x), Math.abs(z)) != ring) continue;
-				var group = chunks.get(ChunkPos.toLong(chunkX + x, chunkZ + z));
-				if (group == null) continue;
-				for (var cell : group) {
-					var p = cell.pos();
-					if (!p.isWithinDistance(eye, 48)) continue;
-					int c = color(cell);
-					if (c == EMPTY || c == KEEP) continue;
-					double u = p.getX() - eye.x, v = p.getY() - eye.y, w = p.getZ() - eye.z;
-					double d = c == RED ? -.012 : .024;
-					double h = cell.state().getBlock() instanceof AbstractRailBlock ? .15 : 1;
-					WorldRenderer.renderFilledBox(matrices, buf, u + d, v + d, w + d, u + 1 - d, v + h - d, w + 1 - d,
-						(c >> 16 & 255) / 255f, (c >> 8 & 255) / 255f, (c & 255) / 255f, .31f);
-					if (--remaining == 0) return;
-				}
-			}
+	private final GhostRenderer ghosts=new GhostRenderer();
+
+	void project(WorldRenderContext context,boolean clearance,int cut) {
+		if (view==null || context.consumers()==null ||
+			!context.world().getRegistryKey().getValue().toString().equals(view.info().dimension())) return;
+		var eye=context.camera().getPos();
+		int cx=(int)Math.floor(eye.x/16),cz=(int)Math.floor(eye.z/16);
+		List<List<Cell>> nearby=new ArrayList<>();
+		for (int x=cx-3;x<=cx+3;x++) for (int z=cz-3;z<=cz+3;z++) {
+			var group=chunks.get(ChunkPos.toLong(x,z));
+			if (group!=null) nearby.add(group);
 		}
+		ghosts.draw(context,view,nearby,clearance,cut);
 	}
 }

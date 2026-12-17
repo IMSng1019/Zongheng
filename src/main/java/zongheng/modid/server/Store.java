@@ -35,7 +35,17 @@ final class Store {
 		try {
 			Files.createDirectories(dir);
 			data=Files.exists(dir.resolve("world.gz"))?read("world.gz",State.class):new State();
-			for (Project p:data.projects.values()) p.plan=read(p.file(),Plan.class);
+			for (Project p:data.projects.values()) {
+				p.plan=read(p.file(),Plan.class);
+				restoreProgress(p);
+				if (p.operating!=null) p.operating.plan=read(p.operating.file(),Plan.class);
+				if (p.before!=null) {
+					int v=p.beforeVersion>0?p.beforeVersion:p.version-1;
+					String name=p.id+"-"+v+".plan";
+					if (p.operating!=null && v==p.operating.version) p.beforeCells=p.operating.plan.cells();
+					else if (Files.isRegularFile(dir.resolve(name))) p.beforeCells=read(name,Plan.class).cells();
+				}
+			}
 		} catch (IOException e) { throw new UncheckedIOException(e); }
 	}
 
@@ -55,6 +65,31 @@ final class Store {
 			broken=true;
 			throw new IllegalStateException("保存失败，已冻结操作，请检查磁盘及备份",e);
 		}
+	}
+
+	private record Progress(long sequence, int cursor, Map<String,Integer> consumed, Set<Long> prepared) {}
+
+	/** Compact write-ahead checkpoint. Full saves include its sequence and supersede older checkpoints. */
+	void progress(Project p) {
+		write(p.file()+".work",new Progress(++p.sequence,p.cursor,p.ledger.consumed(),p.prepared));
+	}
+
+	private void restoreProgress(Project p) {
+		String file=p.file()+".work";
+		if (!Files.isRegularFile(dir.resolve(file))) return;
+		var journal=read(file,Progress.class);
+		if (journal.sequence()<=p.sequence) return;
+		if (journal.cursor()<p.cursor || journal.cursor()>p.plan.cells().size())
+			throw new IllegalStateException("施工进度文件不一致 "+file);
+		var previous=p.ledger.consumed();
+		var delta=new TreeMap<>(journal.consumed());
+		previous.forEach((k,n)->delta.merge(k,-n,Integer::sum));
+		if (delta.values().stream().anyMatch(n->n<0)) throw new IllegalStateException("施工账本倒退 "+file);
+		delta.values().removeIf(n->n==0);
+		p.ledger.spend(delta);
+		p.prepared=new LinkedHashSet<>(journal.prepared());
+		p.cursor=journal.cursor();
+		p.sequence=journal.sequence();
 	}
 
 	void save() { write("world.gz",data); }

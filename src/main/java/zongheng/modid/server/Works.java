@@ -88,11 +88,15 @@ public final class Works implements AutoCloseable {
 			}
 		}
 		if (projects.isEmpty()) return;
-		List<Project> active=projects.values().stream().filter(p->p.stage==BUILDING || p.stage==BUILT || p.recover).toList();
+		List<Project> active=projects.values().stream().filter(p->p.stage==BUILDING || p.stage==BUILT || p.recover || !p.prepared.isEmpty()).toList();
 		if (!active.isEmpty()) {
 			Project p=active.get(Math.floorMod(current++,active.size()));
 			var owner=players.apply(p.owner);
-			if (p.recover) {
+			if (!p.prepared.isEmpty()) {
+				var world=server.getWorld(net.minecraft.registry.RegistryKey.of(net.minecraft.registry.RegistryKeys.WORLD,
+					new net.minecraft.util.Identifier(p.dimension)));
+				if (world!=null && construction.reconcile(p,world,config.blocksPerTick)) store.progress(p);
+			} else if (p.recover) {
 				if (owner!=null && dim(owner).equals(p.dimension) && !p.busy && queue.isEmpty() &&
 						last.getOrDefault(owner.getUuid(),-1)!=server.getTicks()) {
 					p.recover=false;
@@ -108,7 +112,7 @@ public final class Works implements AutoCloseable {
 				}
 			}
 		}
-		JunctionControl.tick(server,store);
+		if (config.junctionAssist) JunctionControl.tick(server,store);
 		Atp.tick(server,store,config.surveyPerTick);
 	}
 
@@ -167,7 +171,7 @@ public final class Works implements AutoCloseable {
 			if (locked && old!=null) old.busy=false;
 			locked=false;
 			if (actor.networkHandler==null || actor.isDisconnected() || !ServerPlayNetworking.canSend(actor,Wire.ID)) return;
-			var summaries=projects.values().stream().filter(v->v.canSee(user,op)).map(v->v.info(user)).toList();
+			var summaries=projects.values().stream().map(v->v.canSee(user,op)?v:v.operating).filter(Objects::nonNull).map(v->v.info(user)).toList();
 			Reply response=new Reply(action,message,op,summaries,library.visible(user,op),
 				result==null?null:result.view(user),store.data.refunds.getOrDefault(user,Map.of()),
 				upload==null?Map.of():upload.files(),upload==null?List.of():upload.edits());
@@ -205,9 +209,12 @@ public final class Works implements AutoCloseable {
 			}
 			old=projects.get(r.id());
 			if (old!=null) {
+				if (old.operating!=null && (!old.canSee(user,op) || action==Action.TAG && r.version()==old.operating.version))
+					old=old.operating;
 				ensure(old.canSee(user,op),"无权查看");
 				if (action==Action.GET) { reply("",old,null); return; }
 				old.requireVersion(r.version());
+				ensure(old.prepared.isEmpty(),"服务器正在核对上次施工记录，请稍后再试");
 				ensure(!old.busy,"此工程正在复核，稍后重试");
 				ensure(dim(actor).equals(old.dimension),"请返回工程所在维度");
 			} else ensure((r.id()==null || r.id().isEmpty()) &&
@@ -220,6 +227,12 @@ public final class Works implements AutoCloseable {
 					else if (old!=null && !(op && action==Action.PREVIEW)) {
 						owner();
 						old.require(DRAFT,RETURNED,READY,WAITING,PAUSED,LOADED,OPEN,RETIRED);
+					}
+					if (old!=null && action==Action.PREVIEW && old.draft.equals(r.draft()) &&
+							old.stage!=DRAFT && old.stage!=RETURNED) {
+						ensure(old.stage!=BUILDING && old.stage!=BUILT,"施工期间请刷新进度");
+						schedule();
+						return;
 					}
 					prepare();
 					schedule();
@@ -278,6 +291,14 @@ public final class Works implements AutoCloseable {
 				}
 				default -> throw new IllegalArgumentException("操作无效");
 			}
+			if (p.operating!=null && (p.stage==CANCELLED || p.stage==REJECTED || p.stage==RETIRED)) {
+				Project original=p.operating;
+				original.nextVersion=Math.max(original.nextVersion,p.version+1);
+				original.note="改线 v"+p.version+" 已结束，继续运营原版 · "+p.note;
+				projects.put(original.id,original);
+				p=original;
+				message=original.note;
+			}
 			store.save();
 			reply(message,p,null);
 		}
@@ -306,12 +327,20 @@ public final class Works implements AutoCloseable {
 			if (old!=null) {
 				p.id=old.id;
 				p.version=old.version;
+				p.nextVersion=old.nextVersion;
+				p.beforeVersion=old.version;
+				p.beforeCells=old.plan.cells();
+				p.operating=old.stage==OPEN?old:old.operating;
+				if (!user.equals(old.owner) && !d.preset().equals(old.draft.preset()))
+					ensure(library.isPublic(d.preset()),"改线只能使用原审核版本或已公开的预设");
 				p.stage=old.stage;
 				p.surveyed.addAll(old.surveyed);
 				p.before=old.draft;
 				p.previous=old.need;
-				p.registered=old.registered;
-				p.pendingRegistration=old.pendingRegistration;
+				if (p.operating==null) {
+					p.registered=old.registered;
+					p.pendingRegistration=old.pendingRegistration;
+				}
 			} else {
 				ensure(projects.values().stream().filter(v->v.owner.equals(user) && v.stage!=CANCELLED && v.stage!=REJECTED)
 					.count()<config.maxProjects,"个人工程数达到上限");
@@ -323,7 +352,9 @@ public final class Works implements AutoCloseable {
 			ensure(queue.size()<64 && queue.stream().noneMatch(j->j.user.equals(user)),"上次勘察尚未结束");
 			if (old!=null) old.busy=true;
 			locked=true;
-			site=new Site(actor,p,config,projects.values());
+			List<Project> occupied=new ArrayList<>(projects.values());
+			for (var other:projects.values()) if (other.operating!=null) occupied.add(other.operating);
+			site=new Site(actor,p,config,occupied);
 			site.explored=explored.getOrDefault(actor,Map.of()).getOrDefault(p.dimension,Set.of());
 			if (design) site.route();
 			else site.begin();
@@ -368,11 +399,11 @@ public final class Works implements AutoCloseable {
 			String message="操作成功";
 			switch(action) {
 				case SAVE,SUBMIT,AMEND -> {
-					p.version++;
+					p.version=Math.max(p.version+1,p.nextVersion);
 					p.stage=action==Action.SAVE?DRAFT:action==Action.AMEND?WAITING:op?READY:REVIEW;
 					p.note=action==Action.AMEND?"OP 改线已批准，等待接受 "+r.text():"";
 					store.write(p.file(),p.plan);
-					if (old!=null) old.ledger.settle(store.data.refunds);
+					if (old!=null && old!=p.operating) old.ledger.settle(store.data.refunds);
 					projects.put(p.id,p);
 					message="已保存工程版本 "+p.version;
 				}
@@ -397,6 +428,13 @@ public final class Works implements AutoCloseable {
 					ensure(p.blocked.isEmpty(),"存在中断或结构异常，不能通车");
 					for (Filter f:p.plan.filters()) ensure(site.world.getBlockEntity(f.pos()) instanceof HopperBlockEntity h &&
 						Construction.settled(h,f.label()),"漏斗尚未就绪 "+f.pos().toShortString());
+					RoadGeometry.requirePassage(p);
+					if (p.operating!=null) {
+						p.registered=p.operating.registered;
+						p.pendingRegistration=p.operating.pendingRegistration;
+						p.operating=null;
+					}
+					p.faults.clear();
 					p.stage=OPEN;
 					p.note="已通过试车验收";
 					p.atp="待同步";

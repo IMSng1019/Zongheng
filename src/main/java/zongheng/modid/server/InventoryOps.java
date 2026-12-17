@@ -23,7 +23,8 @@ final class InventoryOps {
 	private void flush() {
 		bag.markDirty();
 		player.currentScreenHandler.sendContentUpdates();
-		player.server.getPlayerManager().saveAllPlayerData();
+		if (player.networkHandler!=null)
+			((zongheng.modid.mixin.SavePlayerInvoker)player.server.getPlayerManager()).zongheng$saveParticipant(player);
 	}
 
 	// Save the intent before changing inventory. The receipt lives in the same

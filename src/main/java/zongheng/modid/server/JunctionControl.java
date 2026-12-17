@@ -37,7 +37,8 @@ final class JunctionControl {
 	private Trip locked;
 
 	static void tick(MinecraftServer server, Store store) {
-		for (var project : store.data.projects.values()) {
+		for (var candidate : store.data.projects.values()) {
+			var project = candidate.operating==null || candidate.stage==Stage.LOADED ? candidate : candidate.operating;
 			if (project.stage != Stage.OPEN && project.stage != Stage.LOADED || project.plan.filters().isEmpty()) continue;
 			var world = server.getWorld(RegistryKey.of(RegistryKeys.WORLD, new Identifier(project.dimension)));
 			if (world == null) continue;

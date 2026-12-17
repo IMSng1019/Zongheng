@@ -75,24 +75,35 @@ final class Bridge {
 		String name = piece.t.name();
 		if (groups.isEmpty()) out.error(origin, name + " 未识别可延长的桥墩，请确认重复截面和裁切保护");
 		for (Foot group : groups) {
+			int low = Integer.MAX_VALUE;
 			int high = Integer.MIN_VALUE;
 			BlockPos anchor = null;
 			for (BlockPos p : group.base) {
 				BlockPos world = origin.add(p.withY(footY).rotate(rotation));
 				int y = out.ground(world);
-				if (y > high) {
-					high = y;
+				high = Math.max(high, y);
+				if (y < low) {
+					low = y;
 					anchor = world;
 				}
 			}
 			group.extra = 0;
-			if (anchor == null || high < out.terrain.bottom()) {
+			if (anchor == null || low < out.terrain.bottom()) {
 				out.error(origin.add(group.base.get(0).rotate(rotation)), "墩脚未找到水底或地面支撑");
 				continue;
 			}
-			group.extra = Math.max(0, anchor.getY() - high - 1);
+			// A rigid shoe must touch the bed under every column. Plan
+			// to the lowest one and leave protrusions for manual clearance.
+			group.extra = Math.max(0, anchor.getY() - low - 1);
 			BlockPos base = anchor.down(group.extra);
-			out.supports.add(base.down());
+			if (low != high) out.warn(base, "墩脚按最低点找平，请按投影手动清理突起并复核全部支撑");
+			for (BlockPos p : group.base) {
+				BlockPos contact = origin.add(p.rotate(rotation)).withY(base.getY() - 1);
+				out.supports.add(contact);
+				if (out.terrain.blocked(contact) || contact.getY() == out.ground(contact) && !out.terrain.solid(contact)) {
+					out.error(contact, "墩底受保护或缺少实心支撑，请补足基础或移动桥墩");
+				}
+			}
 			if (group.extra > 0) out.warn(base, "桥墩落点 · 仅延长墩身 " + group.extra + " 层");
 		}
 		for (var entry : piece.blocks.entrySet()) {

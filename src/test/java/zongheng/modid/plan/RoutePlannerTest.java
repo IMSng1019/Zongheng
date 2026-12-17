@@ -236,4 +236,123 @@ class RoutePlannerTest {
 		assertTrue(p.supports().stream().anyMatch(s -> s.getY() == 44));
 		assertTrue(p.cells().stream().noneMatch(c -> c.pier() && c.pos().getY() >= 60));
 	}
+
+	@Test void slopeAtAThroughPointOwnsItsLowCell() {
+		Point high = new Point(new BlockPos(30, 69, 0), false, true, "");
+		Point next = new Point(new BlockPos(40, 69, 0), false, true, "");
+		for (boolean reverse : List.of(true, false)) {
+			Plan p = plan(PLAIN, reverse
+					? draft(0, Map.of(), next, high, point(10,0), point(0,0))
+					: draft(0, Map.of(), point(0,0), point(10,0), high, next));
+			var map = valid(p);
+			for (int x = 10; x <= 30; x++) {
+				BlockPos center = new BlockPos(x, 64 + (x - 10) / 4, 0);
+				assertTrue(p.centers().contains(center));
+				assertTrue(map.containsKey(center.north()));
+				assertTrue(map.containsKey(center.south()));
+			}
+		}
+	}
+
+	@Test void noFootCanBalanceOnOneRaisedRock() {
+		var draft = draft(0, Map.of("BRIDGE","直线 桥1"),point(0,-5),point(0,18));
+		Terrain sea = (x,z) -> z < 0 || z >= 13 ? 62 : 40;
+		BlockPos anchor = plan(sea,draft).supports().stream().filter(p -> p.getY()==40).findFirst().orElseThrow();
+		Plan result = plan((x,z) -> x == anchor.getX() && z == anchor.getZ() ? 45 : sea.ground(x,z),draft);
+		valid(result);
+		assertEquals(45,result.supports().stream().filter(p -> p.getY()==40).count());
+		assertEquals(45,result.cells().stream().filter(c -> c.pier() && c.pos().getY()==41).count());
+	}
+
+	@Test void checksEachLaneAndLooksBelowElevatedDecks() {
+		var draft = draft(0, Map.of(),point(0,0),point(0,35));
+		Terrain terrain = new Terrain() {
+			public int ground(int x, int z) { return x == 1 && z >= 20 ? 72 : z < 8 ? 74 : 62; }
+			public boolean solid(BlockPos p) {
+				return p.getZ() < 8 ? p.getY() == 74 || p.getY() <= 62 : Terrain.super.solid(p);
+			}
+		};
+		var map = valid(plan(terrain,draft));
+		assertFalse(map.containsKey(new BlockPos(0,68,4)));
+		assertTrue(map.get(new BlockPos(0,68,22)).source().contains("隧道"));
+	}
+
+	@Test void retainsNamedStationStopsAndRejectsInternalRailGap() {
+		var station = new Point(new BlockPos(0,64,0),true,true,"");
+		var draft = draft(0,Map.of("STATION","车站"),point(-30,0),station,point(30,0));
+		Plan good = plan(PLAIN,draft);
+		var cells = valid(good);
+		List<BlockPos> stops = good.stationStops().get(station.pos().asLong());
+		assertFalse(stops.isEmpty());
+		for (BlockPos p : stops) assertTrue(cells.get(p).state().getBlock() instanceof AbstractRailBlock);
+		var original = defaults.stream().filter(t -> t.name().equals("车站")).findFirst().orElseThrow();
+		var blocks = new LinkedHashMap<>(original.blocks());
+		blocks.keySet().removeIf(p -> p.getZ() == 11 && blocks.get(p).getBlock() instanceof AbstractRailBlock);
+		var fault = new Template("车站",Kind.STATION,0,original.sizeX(),original.sizeY(),original.sizeZ(),
+				blocks,original.ports(),true,true,0,List.of());
+		var altered = defaults.stream().map(t -> t == original ? fault : t).toList();
+		var p = RoutePlanner.plan(draft,altered,PLAIN,50000);
+		assertTrue(p.issues().stream().anyMatch(i -> i.blocking() && i.reason().contains("轨道中断")));
+	}
+
+	@Test void partialRunsRequirePowerAndAvoidSplittingTheProtectedRange() {
+		var original = defaults.stream().filter(t -> t.name().equals("直线")).findFirst().orElseThrow();
+		var blocks = new LinkedHashMap<>(original.blocks());
+		blocks.keySet().removeIf(p -> p.getZ() < 12 && blocks.get(p).isOf(Blocks.LEVER));
+		var lock = new Template.Zone(new BlockPos(0,0,0),new BlockPos(4,1,7));
+		var custom = new Template("带电端",Kind.STRAIGHT,0,5,2,13,blocks,original.ports(),
+				false,false,3,List.of(),List.of(lock),List.of(),"",false);
+		var p = RoutePlanner.plan(draft(0,Map.of(),point(0,0),point(0,5)),List.of(custom),PLAIN,1000);
+		var map = valid(p);
+		assertEquals(4,map.values().stream().filter(c -> c.state().isOf(Blocks.LEVER)).count());
+	}
+
+	@Test void iceLiftMustBeVerifiedAndUsedWhole() {
+		var blocks = new LinkedHashMap<BlockPos,net.minecraft.block.BlockState>();
+		for (int z = 0; z < 6; z++) for (int x = 0; x < 5; x++)
+			blocks.put(new BlockPos(x,z/3,z),Blocks.BLUE_ICE.getDefaultState());
+		var draft = draft(5,Map.of(),point(0,0),new Point(new BlockPos(0,65,5),false,true,""));
+		for (boolean verified : List.of(true,false)) {
+			var t = new Template("升降",Kind.SLOPE,5,5,2,6,blocks,List.of(
+					new Port(new BlockPos(2,0,0),Direction.NORTH),new Port(new BlockPos(2,1,5),Direction.SOUTH)),
+					false,true,6,List.of(),List.of(),List.of(),"",verified);
+			Plan p = RoutePlanner.plan(draft,List.of(t),PLAIN,500);
+			if (verified) {
+				assertEquals(30,valid(p).values().stream().filter(c -> c.state().isOf(Blocks.BLUE_ICE)).count());
+			} else assertTrue(p.issues().stream().anyMatch(Issue::blocking));
+		}
+	}
+
+	@Test void lowerBankUsesAnAddedSlopeWithTheOldEndpointRetained() {
+		Terrain shore = (x,z) -> z < 0 ? 62 : z >= 20 ? 60 : 35;
+		for (boolean first : List.of(false, true)) {
+			var start = point(0,-6);
+			var end = point(0,12);
+			var preview = plan(shore, first ? draft(0, Map.of(), end, start) : draft(0, Map.of(), start, end));
+			Issue extension = preview.issues().stream().filter(i -> i.reason().contains("保留原端点")).findFirst().orElseThrow();
+			assertEquals(new BlockPos(0,62,20), extension.pos());
+			var land = new Point(extension.pos(),false,true,"");
+			var fixed = plan(shore, first ? draft(0, Map.of(), land, end, start) : draft(0, Map.of(), start, end, land));
+			var cells = valid(fixed);
+			assertEquals(cells.size(),preview.cells().size());
+			for (var c : preview.cells()) assertSame(cells.get(c.pos()).state(), c.state());
+		}
+	}
+
+	@Test void bridgeTurnsOnlyOnAnAcceptedSuggestionAndAvoidsReservedArea() {
+		Terrain coast = new Terrain() {
+			public int ground(int x,int z) { return z < 0 || x <= -17 ? 62 : 32; }
+			public boolean blocked(BlockPos p) { return p.getZ() > 29; }
+		};
+		var base = point(0, -4);
+		var end = point(0, 23);
+		Plan preview = plan(coast,draft(0, Map.of(),base,end));
+		var offer = preview.issues().stream().filter(i -> i.reason().contains("加接弯桥")).findFirst().orElseThrow();
+		assertEquals(new BlockPos(-17,64,23), offer.pos());
+		assertEquals(end.pos(), preview.centers().get(preview.centers().size()-1));
+		var result = plan(coast,draft(0, Map.of(),base,end,point(-17,23)));
+		valid(result);
+		assertTrue(result.cells().stream().anyMatch(c -> c.source().contains("直角弯 桥")));
+		assertFalse(result.cells().stream().anyMatch(c -> coast.blocked(c.pos())));
+	}
 }

@@ -22,6 +22,7 @@ final class Piece {
 	final Map<BlockPos, BlockState> blocks;
 	final boolean derived;
 	final int width;
+	private String checked;
 
 	Piece(Template t, int width) {
 		this.t = t;
@@ -174,6 +175,71 @@ final class Piece {
 	}
 
 	boolean cuttable() {
-		return !t.machine() && !t.protectedCut();
+		return !t.machine() && !t.protectedCut() && !t.iceLift();
+	}
+
+	/** Inspect the finished geometry, including derived rails and raised dividers. */
+	String passageProblem() {
+		if (checked == null) checked = width == 0 ? railProblem() : iceProblem();
+		return checked.isEmpty() ? null : checked;
+	}
+
+	private String iceProblem() {
+		BlockPos middle = center();
+		for (Port port : ports) {
+			Direction d = port.outward();
+			int length = Profile.projection(port.center(), middle, d);
+			for (int i = 0; i <= length; i++) for (int lane = -width / 2; lane <= width / 2; lane++) {
+				BlockPos at = middle.offset(d, i).offset(d.rotateYClockwise(), lane);
+				if (!ice(blocks.get(at))) return "冰面中断或不足 " + width + " 格，局部 " + at.toShortString();
+				for (int h = 1; h <= 3; h++) if (blocks.containsKey(at.up(h)))
+					return "冰道上方净空不足，局部 " + at.up(h).toShortString();
+			}
+		}
+		return "";
+	}
+
+	private String railProblem() {
+		// The known machine has switches with multiple possible states.
+		// Its exact footprint and logic are checked by Template.filters().
+		if (ports.size() > 2 && t.machine() && t.problem().isBlank()) return "";
+		for (Port start : ports) {
+			var queue = new ArrayDeque<BlockPos>();
+			var seen = new HashSet<BlockPos>();
+			queue.add(start.incoming());
+			while (!queue.isEmpty()) {
+				BlockPos p = queue.removeFirst();
+				if (!seen.add(p)) continue;
+				BlockState state = blocks.get(p);
+				if (state == null || !(state.getBlock() instanceof AbstractRailBlock rail)) continue;
+				RailShape shape = state.get(rail.getShapeProperty());
+				if (!blocks.containsKey(p.down())) return "轨下缺少支撑，局部 " + p.toShortString();
+				for (int h = 1; h <= (shape.isAscending() ? 3 : 2); h++) if (blocks.containsKey(p.up(h)))
+					return "轨道净空不足，局部 " + p.up(h).toShortString();
+				for (Direction d : SIDES) {
+					int step = railEnd(shape, d);
+					if (step < 0) continue;
+					for (int other = 0; other <= 1; other++) {
+						BlockPos next = p.offset(d).up(step - other);
+						BlockState s = blocks.get(next);
+						if (s != null && s.getBlock() instanceof AbstractRailBlock r &&
+								railEnd(s.get(r.getShapeProperty()), d.getOpposite()) == other) queue.addLast(next);
+					}
+				}
+			}
+			if (ports.stream().noneMatch(end -> end != start && seen.contains(end.outgoing())))
+				return "轨道中断，无法从 " + start.incoming().toShortString() + " 接到其他端面的右行出口，请补轨";
+		}
+		return "";
+	}
+
+	/** Elevation at the edge, or -1 where this rail has no connector. */
+	private static int railEnd(RailShape shape, Direction d) {
+		if (shape.isAscending()) {
+			String name = shape.asString();
+			if (name.endsWith(d.asString())) return 1;
+			return name.endsWith(d.getOpposite().asString()) ? 0 : -1;
+		}
+		return shape.asString().contains(d.asString()) ? 0 : -1;
 	}
 }

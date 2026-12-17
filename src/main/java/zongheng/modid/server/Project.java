@@ -11,11 +11,17 @@ final class Project {
 	Set<Long> underwater=new HashSet<>();
 	Set<UUID> invites = new HashSet<>();
 	Draft draft, before;
+	Project operating;
+	int nextVersion, beforeVersion;
+	transient List<Cell> beforeCells=List.of();
 	Stage stage=Stage.DRAFT;
 	Map<String,Integer> need = new TreeMap<>(), previous = new TreeMap<>();
 	Ledger ledger = new Ledger();
 	Map<Long,String> filled = new HashMap<>();
 	Set<Long> pending = new HashSet<>();
+	// A prepared batch has reserved inventory, but only confirmed placements are charged.
+	Set<Long> prepared = new LinkedHashSet<>();
+	long sequence;
 	Map<String,String> registered = new HashMap<>();
 	Map<String,String> pendingRegistration = new HashMap<>();
 	Set<Long> removed = new HashSet<>();
@@ -57,19 +63,20 @@ final class Project {
 	}
 
 	Summary info(UUID user) {
-		return new Summary(id,ownerName,dimension,draft,version,stage,owner.equals(user),invites.contains(user),note,atp,cursor,plan.cells().size());
+		String network=operating==null?atp:"运营 v"+operating.version+" · "+operating.atp;
+		return new Summary(id,ownerName,dimension,draft,version,stage,owner.equals(user),invites.contains(user),note,network,cursor,plan.cells().size());
 	}
 
 	View view(UUID user) {
 		List<Issue> all=new ArrayList<>(plan.issues());
 		all.addAll(problems);
-		var displayed=new Plan(plan.cells(),all,plan.filters(),plan.centers(),plan.supports(),plan.junctions(),plan.extensionCost());
+		var displayed=new Plan(plan.cells(),all,plan.filters(),plan.centers(),plan.supports(),plan.junctions(),plan.extensionCost(),plan.stationStops());
 		return new View(info(user),displayed,before,previous,need,ledger.totals(null),ledger.totals(user),keep,blocked,unknown,
-			underwater,added,released);
+			underwater,added,released,beforeCells);
 	}
 
 	Map<Long,Cell> index() {
-		if (index==null) {
+		if (index == null) {
 			index=new HashMap<>();
 			for (Cell c:plan.cells()) index.put(c.pos().asLong(),c);
 		}

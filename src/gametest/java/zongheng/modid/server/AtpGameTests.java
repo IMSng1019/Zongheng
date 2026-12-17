@@ -15,6 +15,54 @@ import java.util.Map;
 
 /** Exercises the real optional API and the same world audit used by live projects. */
 public final class AtpGameTests implements FabricGameTest {
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=350)
+	public void draftKeepsOperatingLine(TestContext test) {
+		var world=test.getWorld();
+		var a=test.getAbsolutePos(new BlockPos(1,1,1)).withY(180);
+		var actor=SurvivalGameTests.player(world,"RoadOwner",false,a);
+		var store=new Store(Path.of("atp-checks",java.util.UUID.randomUUID().toString()));
+		var p=new Project();
+		p.dimension=world.getRegistryKey().getValue().toString();
+		p.draft=new Draft("既有线","default",5,List.of(new Point(a,false,true,""),new Point(a.south(10),false,true,"")),Map.of(),Map.of());
+		p.plan=zongheng.modid.plan.RoutePlanner.plan(p.draft,zongheng.modid.template.Templates.defaults(),(x,z)->178,10000);
+		p.owner=actor.getUuid();
+		p.ownerName="RoadOwner";
+		p.version=1;
+		p.stage=Stage.OPEN;
+		p.cursor=p.plan.cells().size();
+		for(var c:p.plan.cells()) world.setBlockState(c.pos(),c.state(),2);
+		store.data.projects.put(p.id,p);
+		store.write(p.file(),p.plan);
+		var service=new Works(world.getServer(),new Config(),store,id->actor);
+		service.tick();
+		boolean atp=FabricLoader.getInstance().isModLoaded("advanced_teleport");
+		test.assertTrue(!atp || p.registered.size()==1,"原线路 ATP 登记失败 "+p.atp);
+		var initial=Map.copyOf(p.registered);
+		var draft=new Draft("草稿","default",5,List.of(new Point(a,false,true,""),new Point(a.south(13),false,true,"")),Map.of(),Map.of());
+		service.receive(actor,new Request(Action.SAVE,p.id,p.version,draft,"",Map.of(),List.of()));
+		test.runAtEveryTick(()->{
+			service.tick();
+			var q=store.data.projects.get(p.id);
+			if(q==p || q.busy) return;
+			test.assertTrue(q.operating==p && q.stage==Stage.DRAFT && !q.beforeCells.isEmpty(),"原线路丢失");
+			service.close();
+			var loaded=new Store(store.dir);
+			var revised=loaded.data.projects.get(p.id);
+			Atp.tick(world.getServer(),loaded,10000);
+			test.assertTrue(revised.operating.stage==Stage.OPEN && initial.equals(revised.operating.registered),"重载后错误撤回运营线路");
+			var next=new Works(world.getServer(),new Config(),loaded,id->actor);
+			next.receive(actor,new Request(Action.CANCEL,q.id,q.version,null,"",Map.of(),List.of()));
+			var restored=loaded.data.projects.get(p.id);
+			test.assertTrue(restored.stage==Stage.OPEN && restored.version==1 && restored.nextVersion>=3,"取消改线未恢复原工程");
+			restored.stage=Stage.RETIRED;
+			restored.nextAudit=0;
+			next.tick();
+			test.assertTrue(restored.registered.isEmpty(),"停用后有残留登记");
+			next.close();
+			test.complete();
+		});
+	}
+
 	@GameTest(templateName = EMPTY_STRUCTURE, tickLimit = 100)
 	public void reconnectAndRepair(TestContext context) {
 		var world = context.getWorld();

@@ -127,6 +127,7 @@ public final class JunctionGameTests implements FabricGameTest {
 		var w = context.getWorld();
 		ChestMinecartEntity cart = new ChestMinecartEntity(w, start.getX() + .5, start.getY() + .125, start.getZ() + .5);
 		if (!label.isEmpty()) cart.setStack(0, Construction.tag(label, 1));
+		cart.setStack(2, new ItemStack(Items.STONE_BUTTON, 20));
 		cart.setStack(10, new ItemStack(Items.DIAMOND, 4));
 		cart.setVelocity(in.getOffsetX() * .35, 0, in.getOffsetZ() * .35);
 		boolean[] checked = {false};
@@ -141,7 +142,7 @@ public final class JunctionGameTests implements FabricGameTest {
 				if (!passed && elapsed < 105) return;
 				boolean returned = label.isEmpty() ? cart.count(Items.NAME_TAG) == 0 :
 						cart.count(Items.NAME_TAG) == 1 && cart.containsAny(s -> ItemStack.areEqual(s, Construction.tag(label, 1)));
-				boolean cargo = cart.count(Items.DIAMOND) == 4;
+				boolean cargo = cart.count(Items.DIAMOND) == 4 && cart.count(Items.STONE_BUTTON) == 20;
 				boolean correct = offset.equals(BlockPos.ORIGIN.offset(expected, 14).offset(expected.rotateYClockwise()));
 				checked[0] = true;
 				String observation = center.getY() + " " + entrance + " " + (label.isEmpty() ? "无牌" : label) + " → " + offset.toShortString() +

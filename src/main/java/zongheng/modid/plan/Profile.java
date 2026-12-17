@@ -21,6 +21,7 @@ final class Profile {
 
 	Profile(Piece piece) {
 		this.piece = piece;
+		if (!piece.t.problem().isBlank()) throw new IllegalArgumentException(piece.t.problem());
 		Port a = piece.ports.get(0), b = piece.ports.get(1);
 		entry = a.center().getY() <= b.center().getY() ? a : b;
 		exit = entry == a ? b : a;
@@ -49,7 +50,9 @@ final class Profile {
 			if (delta > 0) steps.add(i);
 			if (piece.width == 0) {
 				for (int lane : new int[]{-1, 1}) {
-					var s = piece.blocks.get(p.offset(forward.rotateYClockwise(), lane));
+					var rail = p.offset(forward.rotateYClockwise(), lane);
+					if (!piece.blocks.containsKey(rail.down())) throw new IllegalArgumentException("缺轨道支撑 " + rail.toShortString());
+					var s = piece.blocks.get(rail);
 					var shape = s.get(((AbstractRailBlock)s.getBlock()).getShapeProperty());
 					String want = delta > 0 ? "ascending_" + forward.asString()
 							: forward.getAxis() == Direction.Axis.X ? "east_west" : "north_south";
@@ -60,8 +63,15 @@ final class Profile {
 		// k=0.25 contains ten slices including flat caps. The two rising
 		// rails in this particular drawing are only three blocks apart.
 		// Honor the specified 4:1 grade by retaining one extra flat slice.
-		pitch = piece.t.name().contains("0.25") ? 4 : steps.size() >= 2
+		pitch = piece.t.name().contains("0.25") && length == 10 && steps.equals(List.of(3,6)) ? 4 : steps.size() >= 2
 				? steps.get(1) - steps.get(0) : Math.max(1, length - 1);
+	}
+
+	boolean permits(int at, int count) {
+		if (at < 0 || count < 1 || at + count > length) return false;
+		var direction = exit.outward().getAxis();
+		return piece.t.permits(direction, axis[at].getComponentAlongAxis(direction),
+				axis[at + count - 1].getComponentAlongAxis(direction));
 	}
 
 	static int projection(BlockPos p, BlockPos origin, Direction d) {

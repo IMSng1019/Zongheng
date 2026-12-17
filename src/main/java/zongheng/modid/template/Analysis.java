@@ -16,12 +16,15 @@ final class Analysis {
 	final Map<BlockPos, BlockState> blocks;
 	final List<Port> ports = new ArrayList<>();
 	final List<String> notes = new ArrayList<>();
+	final List<Template.Zone> locks = new ArrayList<>();
+	final List<BlockPos> manualStops = new ArrayList<>();
 	final boolean machine;
 	Kind kind;
 	String name;
 	int width;
 	int repeat;
 	boolean locked;
+	boolean lift;
 
 	Analysis(BlueprintReader.Region region) {
 		this.region = region;
@@ -47,8 +50,13 @@ final class Analysis {
 			notes.add("冰面上存在护栏或分隔，须复查净空");
 		}
 		var size = region.size();
+		var check = new Passage(this);
+		String problem = check.inspect();
+		if (!problem.isEmpty()) notes.add(problem);
+		boolean verified = lift && problem.isEmpty() && width > 0 && (kind == Kind.SLOPE || kind == Kind.SLOPE_TUNNEL);
+		if (verified) notes.add("作者已确认试航，升降段整件保留");
 		return new Template(name, kind, width, size.getX(), size.getY(), size.getZ(), blocks,
-				ports, machine, locked || machine, repeat, notes);
+				ports, machine, locked || machine || verified, repeat, notes, locks, check.stops, problem, verified);
 	}
 
 	boolean valid(Port port) {
@@ -64,7 +72,7 @@ final class Analysis {
 		return true;
 	}
 
-	private static boolean rail(BlockState s) {
+	static boolean rail(BlockState s) {
 		return s != null && s.getBlock() instanceof AbstractRailBlock;
 	}
 
@@ -78,7 +86,7 @@ final class Analysis {
 		};
 	}
 
-	private static boolean ice(BlockState s) {
+	static boolean ice(BlockState s) {
 		return s != null && (s.isOf(Blocks.ICE) || s.isOf(Blocks.PACKED_ICE) || s.isOf(Blocks.BLUE_ICE));
 	}
 

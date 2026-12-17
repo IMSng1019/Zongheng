@@ -9,6 +9,7 @@ import java.io.*;
 
 final class Config {
 	int uploadBytes=2097152, maxFiles=64, maxLength=8192, maxCells=180000;
+	boolean junctionAssist=true;
 	int blocksPerTick=48, surveyPerTick=2048, maxProjects=32, maxPresets=32;
 	List<Box> protectedAreas=List.of();
 	record Box(String dimension,int x1,int y1,int z1,int x2,int y2,int z2) {

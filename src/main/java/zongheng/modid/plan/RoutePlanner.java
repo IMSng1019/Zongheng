@@ -24,6 +24,7 @@ public final class RoutePlanner {
 	private final Set<BlockPos> reserved = new HashSet<>();
 	private final List<Leg> legs = new ArrayList<>();
 	private final Map<Integer, Issue> extensions = new LinkedHashMap<>();
+	private final Set<Integer> inserted = new HashSet<>();
 	private final Map<Piece, Bridge> spans = new IdentityHashMap<>();
 	private int length;
 
@@ -67,9 +68,13 @@ public final class RoutePlanner {
 		// Replan the complete route because extending the first endpoint
 		// can move every pier. Keep the submitted control points unchanged.
 		var points = new ArrayList<>(draft.points());
-		initial.extensions.forEach((index, note) -> {
+		initial.extensions.entrySet().stream().sorted(Map.Entry.<Integer, Issue>comparingByKey().reversed()).forEach(entry -> {
+			int index = entry.getKey();
+			Issue note = entry.getValue();
 			Point old = points.get(index);
-			points.set(index, new Point(note.pos(), old.station(), old.xFirst(), old.junction()));
+			if (initial.inserted.contains(index)) {
+				points.add(index == 0 ? 0 : points.size(), new Point(note.pos(), false, true, ""));
+			} else points.set(index, new Point(note.pos(), old.station(), old.xFirst(), old.junction()));
 		});
 		var proposed = new Draft(draft.title(), draft.preset(), draft.width(), points, draft.choices(), draft.names());
 		Plan extended = new RoutePlanner(proposed, templates, terrain, maxCells).build();
@@ -85,7 +90,8 @@ public final class RoutePlanner {
 		price(base, -1, difference);
 		price(extended, 1, difference);
 		difference.values().removeIf(n -> n == 0);
-		return new Plan(cells, issues, extended.filters(), base.centers(), extended.supports(), extended.junctions(), difference);
+		return new Plan(cells, issues, extended.filters(), base.centers(), extended.supports(), extended.junctions(), difference,
+				extended.stationStops());
 	}
 
 	private static void price(Plan plan, int sign, Map<String, Integer> result) {
@@ -94,14 +100,16 @@ public final class RoutePlanner {
 			result.merge(Registries.ITEM.getId(Material.item(c.state())).toString(), sign * Material.count(c.state()), Integer::sum);
 			Material.extra(c.state()).forEach((item, n) -> result.merge(Registries.ITEM.getId(item).toString(), n * sign, Integer::sum));
 		}
-		result.merge("minecraft:name_tag", 2 * plan.filters().size() * sign, Integer::sum);
-		result.merge("minecraft:stone_button", 21 * plan.filters().size() * sign, Integer::sum);
+		result.merge("minecraft:name_tag", 23 * plan.filters().size() * sign, Integer::sum);
 	}
 
-	void suggest(BlockPos target, boolean first, int distance) {
+	void suggest(BlockPos target, boolean first, int distance, boolean bend) {
+		int index = first ? 0 : draft.points().size() - 1;
+		boolean ramp = draft.points().get(index).pos().getY() != target.getY();
+		if (ramp || bend) inserted.add(index);
 		String reason = (first ? "起点" : "终点") + "桥端悬空，建议延至 " + target.toShortString()
-				+ "（+" + distance + " 格），确认后重新核算";
-		extensions.put(first ? 0 : draft.points().size() - 1, new Issue(target, reason, true));
+				+ "（+" + distance + " 格），" + (ramp ? "保留原端点加接坡道，" : bend ? "保留原端点加接弯桥，" : "") + "确认后重新核算";
+		extensions.put(index, new Issue(target, reason, true));
 		out.error(target, reason);
 	}
 
@@ -154,7 +162,14 @@ public final class RoutePlanner {
 			int start = 0, end = leg.run;
 			while (start <= end && reserved.contains(leg.a.offset(leg.dir, start))) start++;
 			while (end >= start && reserved.contains(leg.b.offset(leg.dir, end - leg.run))) end--;
-			if (start == 0 && i > 0) start++;
+			// Adjacent legs share a block, not an interval. A rising leg
+			// needs its low cell for the first unit of grade. Transfer that
+			// cell from the preceding level run or uphill cap exactly once.
+			boolean rising = leg.b.getY() > leg.a.getY();
+			boolean nextRises = i + 1 < legs.size() && legs.get(i + 1).b.getY() > leg.b.getY();
+			boolean previousRises = i > 0 && legs.get(i - 1).a.getY() < leg.a.getY();
+			if (start == 0 && i > 0 && !rising && !previousRises) start++;
+			if (end == leg.run && (nextRises || rising && i + 1 < legs.size())) end--;
 			if (leg.a.getY() != leg.b.getY()) {
 				span.slope(leg.a.offset(leg.dir, start), leg.dir, end - start + 1, leg.b.getY() - leg.a.getY(),
 						end == leg.run, start == 0);
@@ -194,7 +209,10 @@ public final class RoutePlanner {
 		if (run + length > out.maxCells) throw new IllegalArgumentException("中心线过长，请拆分工程");
 		length += (int)run;
 		Direction d = dx == 0 ? (dz > 0 ? Direction.SOUTH : Direction.NORTH) : (dx > 0 ? Direction.EAST : Direction.WEST);
-		legs.add(new Leg(a, b, d, (int)run));
+		Leg previous = legs.isEmpty() ? null : legs.get(legs.size() - 1);
+		if (previous != null && previous.dir == d && previous.a.getY() == a.getY() && a.getY() == b.getY()) {
+			legs.set(legs.size() - 1, new Leg(previous.a, b, d, previous.run + (int)run));
+		} else legs.add(new Leg(a, b, d, (int)run));
 		link(a, d);
 		link(b, d.getOpposite());
 		if (a.getY() == b.getY()) {
@@ -228,6 +246,10 @@ public final class RoutePlanner {
 			return;
 		}
 		BlockRotation turn = piece == null ? null : piece.rotation(directions);
+		if (piece != null && !piece.t.problem().isBlank()) {
+			out.error(at, piece.t.name() + " · " + piece.t.problem());
+			return;
+		}
 		if (turn == null || !piece.ports.stream().allMatch(piece::connects)) {
 			String missing = switch (kind) {
 				case STATION -> "车站";
@@ -244,6 +266,16 @@ public final class RoutePlanner {
 			return;
 		}
 		BlockPos origin = at.subtract(piece.center().rotate(turn));
+		String problem = piece.passageProblem();
+		if (problem != null) {
+			out.error(at, piece.t.name() + " · " + problem);
+			return;
+		}
+		if (kind == Kind.STATION) {
+			var stops = piece.t.stops().stream().map(p -> origin.add(p.rotate(turn))).toList();
+			if (width > 0 && stops.isEmpty()) stops = List.of(at);
+			out.stationStops.put(at.asLong(), stops);
+		}
 		if (!reserved.add(at)) out.error(at, "固定结构重合，请移开控制点");
 		for (Port port : piece.ports) {
 			BlockPos end = origin.add(port.center().rotate(turn));

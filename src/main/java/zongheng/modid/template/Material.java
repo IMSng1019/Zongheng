@@ -34,6 +34,11 @@ public final class Material {
 	}
 
 	public static int count(BlockState state) {
+		if (state.getBlock() instanceof MultifaceGrowthBlock) {
+			int faces = MultifaceGrowthBlock.collectDirections(state).size();
+			if (faces == 0) throw new IllegalArgumentException("多面附着方块没有有效附着面");
+			return faces;
+		}
 		if (state.getBlock() instanceof DoorBlock && state.get(Properties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.UPPER) return 0;
 		if (state.contains(Properties.SLAB_TYPE) && state.get(Properties.SLAB_TYPE) == SlabType.DOUBLE) return 2;
 		if (state.contains(Properties.CANDLES)) return state.get(Properties.CANDLES);
@@ -76,6 +81,7 @@ public final class Material {
 				item(state) == Items.AIR || item(state) == Items.WATER_BUCKET || item(state) == Items.LAVA_BUCKET) {
 			throw new IllegalArgumentException("禁用或无法安全计价的方块 " + id);
 		}
+		count(state);
 	}
 
 	static void validatePairs(Map<BlockPos, BlockState> blocks) {

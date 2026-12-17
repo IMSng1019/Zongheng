@@ -16,6 +16,7 @@ final class Layout {
 	final Set<BlockPos> supports = new LinkedHashSet<>();
 	final List<BlockPos> centers = new ArrayList<>();
 	final List<BlockPos> junctions = new ArrayList<>();
+	final Map<Long, List<BlockPos>> stationStops = new LinkedHashMap<>();
 	final List<Filter> filters = new ArrayList<>();
 	private final Set<Issue> warnings = new LinkedHashSet<>();
 	private final Set<Issue> problems = new LinkedHashSet<>();
@@ -44,6 +45,7 @@ final class Layout {
 	}
 
 	void put(BlockPos pos, BlockState state, String name, boolean derived, boolean pier) {
+		if (pier && terrain.blocked(pos)) error(pos, "墩位侵占保护区或已有道路，请调整桥跨");
 		if (++operations > maxCells * 4L) throw new IllegalArgumentException("结构重叠过多，请拆分路线");
 		Cell old = targets.putIfAbsent(pos, new Cell(pos, state, name, derived, pier));
 		if (old != null && old.state() != state) {
@@ -68,6 +70,6 @@ final class Layout {
 		List<Issue> issues = new ArrayList<>(problems);
 		issues.addAll(warnings);
 		return new Plan(List.copyOf(targets.values()), List.copyOf(issues), List.copyOf(filters),
-				List.copyOf(centers), List.copyOf(supports), List.copyOf(junctions));
+				List.copyOf(centers), List.copyOf(supports), List.copyOf(junctions), Map.of(), Map.copyOf(stationStops));
 	}
 }

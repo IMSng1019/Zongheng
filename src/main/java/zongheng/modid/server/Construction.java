@@ -24,7 +24,7 @@ final class Construction {
 	static Plan ordered(Plan plan) {
 		List<Cell> cells=new ArrayList<>(plan.cells());
 		cells.sort(Comparator.comparingInt((Cell c)->priority(c.state())).thenComparingInt(c->c.pos().getY()));
-		return new Plan(cells,plan.issues(),plan.filters(),plan.centers(),plan.supports(),plan.junctions(),plan.extensionCost());
+		return new Plan(cells,plan.issues(),plan.filters(),plan.centers(),plan.supports(),plan.junctions(),plan.extensionCost(),plan.stationStops());
 	}
 
 	private static int priority(BlockState s) {
@@ -92,13 +92,26 @@ final class Construction {
 
 	static void kit(HopperBlockEntity hopper,String label) {
 		hopper.setStack(0,tag(label,2));
-		for (int i=1;i<5;i++) hopper.setStack(i,new ItemStack(Items.STONE_BUTTON,i==1?6:5));
+		for (int i=1;i<5;i++) hopper.setStack(i,tag("占位符",i==1?6:5));
 		hopper.markDirty();
 	}
 
 	static boolean settled(HopperBlockEntity hopper,String label) {
 		if (!ItemStack.areEqual(hopper.getStack(0),tag(label,1))) return false;
-		for (int i=1;i<5;i++) if (!ItemStack.areEqual(hopper.getStack(i),new ItemStack(Items.STONE_BUTTON,i==1?6:5))) return false;
+		for (int i=1;i<5;i++) if (!ItemStack.areEqual(hopper.getStack(i),tag("占位符",i==1?6:5))) return false;
+		return true;
+	}
+
+	// A matching card can be in transit. Old installations keep their existing physical filler.
+	static boolean working(HopperBlockEntity hopper,String label) {
+		int count=hopper.getStack(0).getCount();
+		if ((count!=1 && count!=2) || !ItemStack.areEqual(hopper.getStack(0),tag(label,count))) return false;
+		boolean legacy=hopper.getStack(1).isOf(Items.STONE_BUTTON);
+		for (int i=1;i<5;i++) {
+			int n=i==1?6:5;
+			var expected=legacy?new ItemStack(Items.STONE_BUTTON,n):tag("占位符",n);
+			if (!ItemStack.areEqual(hopper.getStack(i),expected)) return false;
+		}
 		return true;
 	}
 
@@ -113,6 +126,26 @@ final class Construction {
 
 	private static final class Waiting extends RuntimeException {
 		Waiting() { super(null,null,false,false); }
+	}
+
+	/** Reconcile an interrupted batch against the loaded world, before accepting any cancellation. */
+	boolean reconcile(Project p,ServerWorld world,int budget) {
+		for (var it=p.prepared.iterator();it.hasNext();) {
+			if (budget--<=0) return false;
+			var c=p.index().get(it.next());
+			if (!Site.loaded(world,c.pos())) {
+				Site.request(world,c.pos());
+				return false;
+			}
+			var state=world.getBlockState(c.pos());
+			if (intact(world,p,c,state)) {
+				var paid=new HashMap<String,Integer>();
+				Site.cost(paid,c.state());
+				p.ledger.spend(paid);
+			}
+			it.remove();
+		}
+		return true;
 	}
 
 	void tick(Project p,ServerPlayerEntity player) {
@@ -151,19 +184,32 @@ final class Construction {
 					Site.cost(cost,c.state());
 				}
 			}
-			// Persist debit before any world write. Ambiguous positions are never charged or placed twice.
-			if (!batch.isEmpty()) {
-				p.ledger.spend(cost);
-				for (var c:batch) p.pending.add(c.pos().asLong());
-				store.save();
+			// Prepare on disk before touching the world. Commit only the successful prefix.
+			if (batch.isEmpty()) {
+				p.cursor=end;
+				p.pending.clear();
+				return;
+			}
+			p.ledger.require(cost);
+			for (var c:batch) p.prepared.add(c.pos().asLong());
+			store.progress(p);
+			try {
 				for (var c:batch) {
 					if (!Site.replaceable(c,w.getBlockState(c.pos())) ||
-						!w.setBlockState(c.pos(),c.state(),Block.NOTIFY_LISTENERS|Block.FORCE_STATE|Block.SKIP_DROPS))
-						throw new IllegalStateException("放置失败，核查已记账位置 "+c.pos().toShortString());
+							!w.setBlockState(c.pos(),c.state(),Block.NOTIFY_LISTENERS|Block.FORCE_STATE|Block.SKIP_DROPS))
+						throw new IllegalStateException("放置失败，复核坐标 "+c.pos().toShortString());
+					var paid=new HashMap<String,Integer>();
+					Site.cost(paid,c.state());
+					p.ledger.spend(paid);
+					p.prepared.remove(c.pos().asLong());
 				}
+				p.cursor=end;
+				p.pending.clear();
+			} finally {
+				// Interrupted writes may already have mutated the current cell.
+				if (!p.prepared.isEmpty()) reconcile(p,w,config.blocksPerTick);
+				store.progress(p);
 			}
-			p.cursor=end;
-			p.pending.clear();
 			return;
 		}
 		if (p.wake<n) {

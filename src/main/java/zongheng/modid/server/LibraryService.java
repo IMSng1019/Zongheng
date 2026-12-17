@@ -39,6 +39,10 @@ final class LibraryService {
 		return store.read(id+".preset",Store.Upload.class);
 	}
 
+	boolean isPublic(String id) {
+		return "default".equals(id) || all.containsKey(id) && all.get(id).published;
+	}
+
 	List<Template> use(String id, UUID owner) {
 		if ("default".equals(id)) return Templates.defaults();
 		var p=all.get(id);

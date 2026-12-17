@@ -74,7 +74,13 @@ class WorksTest {
 		assertFalse(Construction.settled(hopper,"南湖右转"));
 		hopper.getStack(0).decrement(1);
 		assertTrue(Construction.settled(hopper,"南湖右转"));
-		assertEquals(21,hopper.count(Items.STONE_BUTTON));
+		assertEquals(0,hopper.count(Items.STONE_BUTTON));
+		assertEquals(22,hopper.count(Items.NAME_TAG));
+		assertEquals(23,Site.KIT.get("minecraft:name_tag"));
+		for(int i=1;i<5;i++) {
+			assertEquals("占位符",hopper.getStack(i).getName().getString());
+			assertEquals(i==1?6:5,hopper.getStack(i).getCount());
+		}
 		hopper.getStack(4).decrement(1);
 		assertFalse(Construction.settled(hopper,"南湖右转"));
 		Map<String,Integer> bill=new HashMap<>();
@@ -94,5 +100,42 @@ class WorksTest {
 		});
 		assertEquals(1,decoded.size());
 		assertArrayEquals(blob,decoded.get(0).files().get("直线.nbt"));
+	}
+
+	@Test void rejectWrappedCoordinates() {
+		for (var pos:List.of(new BlockPos(0,4160,0),new BlockPos(67108864,64,0))) {
+			assertThrows(IllegalArgumentException.class,()->Wire.JSON.toJson(pos));
+		}
+	}
+
+	@Test void journalOnlyReplaysNewerConsumption(@TempDir Path dir) {
+		var store=new Store(dir);
+		var p=new Project();
+		p.owner=UUID.randomUUID();
+		p.stage=Stage.BUILDING;
+		p.version=1;
+		var a=BlockPos.ORIGIN;
+		var b=a.east();
+		p.plan=new Plan(List.of(new Cell(a,Blocks.STONE.getDefaultState(),"基础",false,false),
+			new Cell(b,Blocks.STONE.getDefaultState(),"基础",false,false)),List.of(),List.of(),List.of(),List.of());
+		store.data.projects.put(p.id,p);
+		store.write(p.file(),p.plan);
+		p.ledger.give(p.owner,"minecraft:stone",2);
+		store.save();
+		p.ledger.spend(Map.of("minecraft:stone",1));
+		p.cursor=1;
+		p.prepared.add(b.asLong());
+		store.progress(p);
+		var recovered=new Store(dir);
+		var copy=recovered.data.projects.get(p.id);
+		assertEquals(1,copy.cursor);
+		assertEquals(Set.of(b.asLong()),copy.prepared);
+		assertEquals(Map.of("minecraft:stone",1),copy.ledger.consumed());
+		copy.prepared.clear();
+		copy.ledger.settle(recovered.data.refunds);
+		recovered.save();
+		var second=new Store(dir);
+		assertTrue(second.data.projects.get(p.id).prepared.isEmpty());
+		assertEquals(Map.of("minecraft:stone",1),second.data.refunds.get(p.owner));
 	}
 }

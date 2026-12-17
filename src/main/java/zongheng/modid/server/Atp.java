@@ -37,6 +37,7 @@ final class Atp {
 
 	static void tick(MinecraftServer server, Store store, int budget) {
 		List<Project> candidates = store.data.projects.values().stream()
+				.map(p -> p.operating==null?p:p.operating)
 				.filter(p -> !p.busy && !p.recover && (p.stage == Stage.OPEN ||
 						!p.registered.isEmpty() || !p.pendingRegistration.isEmpty()))
 				.filter(p -> p.nextAudit <= server.getTicks()).toList();
@@ -79,6 +80,12 @@ final class Atp {
 			if (!Site.loaded(world, cell.pos())) continue; // Keep last verified state for unloaded chunks.
 			var actual = world.getBlockState(cell.pos());
 			boolean intact = Construction.intact(world, p, cell, actual);
+			String label=p.filled.get(cell.pos().asLong());
+			if (intact && label!=null) {
+				if (world.getBlockEntity(cell.pos()) instanceof net.minecraft.block.entity.HopperBlockEntity hopper) {
+					intact=Construction.working(hopper,label);
+				} else intact=false;
+			}
 			// Live switch rails may legitimately change curvature.
 			if (!intact && actual.getBlock() instanceof AbstractRailBlock && actual.isOf(cell.state().getBlock()) &&
 					p.plan.junctions().stream().anyMatch(c -> c.getY() == cell.pos().getY() &&

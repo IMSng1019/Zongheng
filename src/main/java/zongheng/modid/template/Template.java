@@ -2,6 +2,7 @@ package zongheng.modid.template;
 
 import net.minecraft.block.BlockState;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -14,11 +15,48 @@ import java.util.Map;
  */
 public record Template(String name, Kind kind, int width, int sizeX, int sizeY, int sizeZ,
 		Map<BlockPos, BlockState> blocks, List<Port> ports, boolean machine,
-		boolean protectedCut, int repeat, List<String> notes) {
+		boolean protectedCut, int repeat, List<String> notes, List<Zone> locks,
+		List<BlockPos> stops, String problem, boolean iceLift) {
+	public record Zone(BlockPos min, BlockPos max) {
+		public Zone {
+			BlockPos a = min, b = max;
+			min = new BlockPos(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()), Math.min(a.getZ(), b.getZ()));
+			max = new BlockPos(Math.max(a.getX(), b.getX()), Math.max(a.getY(), b.getY()), Math.max(a.getZ(), b.getZ()));
+		}
+
+		public boolean contains(BlockPos p) {
+			return p.getX() >= min.getX() && p.getX() <= max.getX() && p.getY() >= min.getY() && p.getY() <= max.getY() &&
+					p.getZ() >= min.getZ() && p.getZ() <= max.getZ();
+		}
+
+		boolean cut(Direction.Axis axis, int boundary) {
+			return min.getComponentAlongAxis(axis) < boundary && max.getComponentAlongAxis(axis) >= boundary;
+		}
+	}
+
+	public Template(String name, Kind kind, int width, int sizeX, int sizeY, int sizeZ,
+			Map<BlockPos, BlockState> blocks, List<Port> ports, boolean machine,
+			boolean protectedCut, int repeat, List<String> notes) {
+		this(name, kind, width, sizeX, sizeY, sizeZ, blocks, ports, machine, protectedCut, repeat, notes,
+				List.of(), List.of(), "", false);
+	}
+
 	public Template {
 		blocks = Collections.unmodifiableMap(new LinkedHashMap<>(blocks));
 		ports = List.copyOf(ports);
 		notes = List.copyOf(notes);
+		locks = List.copyOf(locks);
+		stops = List.copyOf(stops);
+	}
+
+	/** Inclusive interval in local selection coordinates, in either orientation. */
+	public boolean permits(Direction.Axis axis, int from, int to) {
+		int low = Math.min(from, to), high = Math.max(from, to);
+		int length = axis.choose(sizeX, sizeY, sizeZ);
+		if (low < 0 || high >= length) return false;
+		if (low == 0 && high == length - 1) return true;
+		if (machine || protectedCut || iceLift) return false;
+		return locks.stream().noneMatch(zone -> zone.cut(axis, low) || zone.cut(axis, high + 1));
 	}
 
 	public Map<BlockPos, String> filters() {

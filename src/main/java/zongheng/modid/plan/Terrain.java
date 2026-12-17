@@ -14,6 +14,21 @@ public interface Terrain {
 	/** Y of the highest solid surface, including the seabed. */
 	int ground(int x, int z);
 
+	/** Actual occupancy at this altitude, without exposing the underlying block. */
+	default boolean solid(BlockPos p) {
+		return ground(p.getX(), p.getZ()) >= p.getY();
+	}
+
+	/** Protected, reserved or outside the world. */
+	default boolean blocked(BlockPos p) {
+		return false;
+	}
+
+	/** Whether water covers the supporting surface. */
+	default boolean wet(int x, int z) {
+		return false;
+	}
+
 	default int bottom() {
 		return -64;
 	}

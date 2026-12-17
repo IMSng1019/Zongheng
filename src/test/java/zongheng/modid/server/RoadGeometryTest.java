@@ -88,6 +88,7 @@ class RoadGeometryTest {
 			p.draft = new Draft("试车", "default", 0, points, Map.of(), Map.of());
 			p.plan = RoutePlanner.plan(p.draft, Templates.defaults(), (x, z) -> 78, 50000);
 			assertTrue(p.plan.issues().stream().noneMatch(Issue::blocking), p.plan.issues().toString());
+			RoadGeometry.requirePassage(p);
 			var graph = RoadGeometry.build(p);
 			assertEquals(3, graph.stations().size());
 			for (var station : graph.stations()) {
@@ -116,6 +117,12 @@ class RoadGeometryTest {
 			}
 			assertEquals(nodes.keySet(), seen);
 			assertEquals(4, seen.stream().filter(v -> Math.abs(v.z()) >= 80).count());
+			for (Cell c:p.plan.cells()) {
+				if (c.source().contains("车站") && zongheng.modid.template.Material.machine(c.state())
+						&& !(c.state().getBlock() instanceof net.minecraft.block.AbstractRailBlock)) p.faults.add(c.pos().asLong());
+			}
+			assertFalse(p.faults.isEmpty());
+			assertTrue(RoadGeometry.build(p).stations().isEmpty());
 		}
 	}
 }

@@ -73,8 +73,10 @@ final class RestartCheck {
 				for (Filter f:p.plan.filters()) if (!(w.getBlockEntity(f.pos()) instanceof HopperBlockEntity h) ||
 					!Construction.settled(h,f.label())) throw new IllegalStateException("漏斗不符 "+f.pos());
 			}
-			Zongheng.LOGGER.info("重启测试保存 · 阶段 {} 进度 {} 已装 {} 命名牌 {} 按钮 {}",p.stage,p.cursor,p.filled.size(),
-				p.ledger.consumed().get("minecraft:name_tag"),p.ledger.consumed().get("minecraft:stone_button"));
+			if (p.ledger.consumed().getOrDefault("minecraft:name_tag",0)!=23*p.filled.size())
+				throw new IllegalStateException("命名牌数量异常");
+			Zongheng.LOGGER.info("重启测试保存 · 阶段 {} 进度 {} 已装 {} 命名牌 {}",p.stage,p.cursor,p.filled.size(),
+				p.ledger.consumed().get("minecraft:name_tag"));
 			service.close();
 			server.stop(false);
 		}

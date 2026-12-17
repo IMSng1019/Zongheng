@@ -7,6 +7,7 @@ import net.minecraft.block.enums.RailShape;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import zongheng.modid.Model.Cell;
+import zongheng.modid.template.Material;
 
 import java.util.*;
 
@@ -38,6 +39,68 @@ final class RoadGeometry {
 		return new Result(List.copyOf(g.roads), List.copyOf(g.stations));
 	}
 
+	/** Verify the complete physical path before changing public status. */
+	static void requirePassage(Project project) {
+		var g=new RoadGeometry(project);
+		var route=project.plan.centers();
+		if (route.size()<2) throw new IllegalArgumentException("找不到可通行路线");
+		if (project.draft.width()==0) g.rail();
+		else g.ice();
+		if (g.edges.isEmpty()) throw new IllegalArgumentException("未找到连续的轨道或冰面");
+		var first=g.endpoints(route.get(0),route.get(1));
+		var last=g.endpoints(route.get(route.size()-1),route.get(route.size()-2));
+		var components=new HashMap<BlockPos,Integer>();
+		int count=0;
+		for (var start:g.edges.keySet()) {
+			if (components.containsKey(start)) continue;
+			count++;
+			var queue=new ArrayDeque<BlockPos>();
+			queue.add(start);
+			while (!queue.isEmpty()) {
+				var pos=queue.removeFirst();
+				if (components.putIfAbsent(pos,count)!=null) continue;
+				queue.addAll(g.edges.get(pos));
+			}
+		}
+		for (var ends:List.of(first,last)) for (var endpoint:ends) {
+			var component=components.get(endpoint);
+			var other=ends==first?last:first;
+			if (component==null || other.stream().noneMatch(p->component.equals(components.get(p))))
+				throw new IllegalArgumentException("线路中断，请核对双线、坡度和站内轨道 "+endpoint.toShortString());
+		}
+		g.trace();
+		g.bindStations();
+		if (g.stations.size()!=project.draft.points().stream().filter(pt->pt.station()).count())
+			throw new IllegalArgumentException("车站停靠点没有接入本线，请检查站内通道");
+	}
+
+	private List<BlockPos> endpoints(BlockPos end,BlockPos adjacent) {
+		if (p.draft.width()>0) return List.of(end);
+		Direction side=end.getX()==adjacent.getX()?Direction.EAST:Direction.SOUTH;
+		return List.of(end.offset(side),end.offset(side.getOpposite()));
+	}
+
+	private boolean brokenEquipment(BlockPos center,int radius,boolean station) {
+		var source=new HashSet<String>();
+		if (station) {
+			for (var stop:p.plan.stationStops().getOrDefault(center.asLong(),List.of(center.east(),center.west(),center.north(),center.south()))) {
+				Cell cell=p.index().get(stop.asLong());
+				if (cell!=null) source.add(cell.source());
+			}
+		}
+		for (long key:p.faults) {
+			var pos=BlockPos.fromLong(key);
+			if (Math.abs(pos.getX()-center.getX())>radius || Math.abs(pos.getZ()-center.getZ())>radius ||
+					Math.abs(pos.getY()-center.getY())>12) continue;
+			Cell cell=p.index().get(key);
+			if (cell==null || station && !source.contains(cell.source())) continue;
+			var s=cell.state();
+			if (Material.machine(s) || s.hasBlockEntity() || s.isOf(Blocks.REDSTONE_BLOCK) ||
+					s.getBlock() instanceof net.minecraft.block.ButtonBlock || s.isOf(Blocks.LEVER)) return true;
+		}
+		return false;
+	}
+
 	private boolean damaged(BlockPos pos) {
 		long key = pos.asLong();
 		return p.faults.contains(key) || p.removed.contains(key);
@@ -61,7 +124,7 @@ final class RoadGeometry {
 		var centers = p.plan.centers();
 		for (int i = 1; i < centers.size(); i++) {
 			BlockPos a = centers.get(i - 1), b = centers.get(i);
-			if (a.getY() != b.getY() || a.getManhattanDistance(b) != 1) continue;
+			if (Math.abs(a.getY()-b.getY())>1 || Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ())!=1) continue;
 			Direction dir = a.getX() == b.getX() ? Direction.EAST : Direction.SOUTH;
 			if (iceRow(a, dir) && iceRow(b, dir)) edge(a, b);
 		}
@@ -82,7 +145,7 @@ final class RoadGeometry {
 		Map<BlockPos, RailShape> tracks = new LinkedHashMap<>();
 		Set<BlockPos> switches = new HashSet<>(), machinery = new HashSet<>();
 		for (BlockPos c : p.plan.junctions()) {
-			boolean broken = false;
+			boolean broken = brokenEquipment(c,12,false);
 			for (var filter : p.plan.filters()) {
 				if (filter.pos().getSquaredDistance(c) <= 150 && damaged(filter.pos())) broken = true;
 			}
@@ -198,6 +261,8 @@ final class RoadGeometry {
 			if (!control.station()) continue;
 			index++;
 			BlockPos pos = control.pos();
+			if (brokenEquipment(pos,32,true)) continue;
+			var stops=p.plan.stationStops().getOrDefault(pos.asLong(),List.of());
 			if (p.draft.width() == 0) {
 				var start = i + 1 < route.size() ? control : route.get(i - 1);
 				BlockPos end = i + 1 < route.size() ? route.get(i + 1).pos() : pos;
@@ -209,6 +274,15 @@ final class RoadGeometry {
 				}
 				// Use exactly the physical right-hand stopping lane of this route.
 				pos = pos.add(-dz, 0, dx);
+				if (!stops.isEmpty()) {
+					BlockPos lane=pos;
+					boolean ns=dx==0;
+					pos=stops.stream().filter(s->ns?s.getX()==lane.getX():s.getZ()==lane.getZ())
+						.min(Comparator.comparingDouble(lane::getSquaredDistance)).orElse(null);
+					if (pos==null) continue;
+				}
+			} else if (!stops.isEmpty()) {
+				pos=stops.get(0);
 			}
 			String roadId = bindings.get(pos);
 			if (roadId != null) stations.add(new Station(prefix + "station/" + index, roadId, vertex(pos)));

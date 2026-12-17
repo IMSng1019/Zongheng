@@ -25,7 +25,11 @@ public final class Wire {
 	private static final Map<BlockState,String> ENCODED = new ConcurrentHashMap<>();
 	public static final Gson JSON = new GsonBuilder().disableHtmlEscaping()
 		.registerTypeAdapter(BlockPos.class, new TypeAdapter<BlockPos>() {
-			public void write(JsonWriter out, BlockPos p) throws IOException { out.value(p.asLong()); }
+			public void write(JsonWriter out, BlockPos p) throws IOException {
+				long packed=p.asLong();
+				if (!BlockPos.fromLong(packed).equals(p)) throw new IllegalArgumentException("坐标超出范围 "+p.toShortString());
+				out.value(packed);
+			}
 			public BlockPos read(JsonReader in) throws IOException { return BlockPos.fromLong(in.nextLong()); }
 		}.nullSafe())
 		.registerTypeAdapter(byte[].class, new TypeAdapter<byte[]>() {

@@ -25,6 +25,10 @@ final class Workshop extends ToolScreen {
 	final boolean editable;
 
 	Workshop(Editor parent,String name,Map<String,byte[]> files,List<String> edits,boolean editable) {
+		this(parent,name,files,edits,editable,List.of());
+	}
+
+	Workshop(Editor parent,String name,Map<String,byte[]> files,List<String> edits,boolean editable,List<Template> decoded) {
 		super("纵横 · 模板工坊");
 		this.parent = parent;
 		this.name = name;
@@ -32,7 +36,10 @@ final class Workshop extends ToolScreen {
 		cam.orbit = true;
 		this.files.putAll(files);
 		this.edits.addAll(edits);
-		if (!editable && files.isEmpty()) {
+		if (!decoded.isEmpty()) {
+			pieces=decoded;
+			select(0);
+		} else if (!editable && files.isEmpty()) {
 			pieces = Templates.defaults();
 			select(0);
 		} else if (!files.isEmpty()) parse(files,edits);
@@ -61,7 +68,7 @@ final class Workshop extends ToolScreen {
 		CompletableFuture.supplyAsync(() -> Templates.read(copy,operations)).whenCompleteAsync((result,bad) -> {
 			busy = false;
 			if (bad!=null) {
-				error = Objects.toString(bad.getCause().getMessage(),"读取失败");
+				error = Objects.toString(bad.getCause()==null?bad.getMessage():bad.getCause().getMessage(),"读取失败");
 				toast(error);
 				return;
 			}
@@ -167,6 +174,9 @@ final class Workshop extends ToolScreen {
 		g.getMatrices().translate(0,0,350);
 		if (!pieces.isEmpty()) {
 			var template=pieces.get(index);
+			for (var zone:template.locks()) drawZone(zone.min(),zone.max(),RED);
+			if (mark!=null && corner!=null) drawZone(mark,corner,GOLD);
+			for (var stop:template.stops()) text("停",cam.px(stop),cam.py(stop),TEAL);
 			for (Port p:template.ports()) {
 				cam.line(g,p.center(),p.center().offset(p.outward(),2),2,TEAL);
 				text(p.outward().getName(),cam.px(p.center()),cam.py(p.center()),GOLD);
@@ -191,7 +201,7 @@ final class Workshop extends ToolScreen {
 		beginRows(HEADER);
 		if (busy) label("正在识别样板…",TEAL);
 		if (!error.isBlank()) paragraph(error,RED);
-		if (editable) {
+		if (editable && !busy) {
 			pair("读取目录",this::folder,"清空",() -> confirm("清空当前本地导入和校正？",() -> {
 				files.clear(); edits.clear(); pieces=List.of(); select(0);
 			}));
@@ -210,6 +220,10 @@ final class Workshop extends ToolScreen {
 			pair("上一件",() -> select((index+pieces.size()-1)%pieces.size()),"下一件",() -> select((index+1)%pieces.size()));
 			paragraph((index+1)+"/"+pieces.size()+"  "+t.name(),GOLD);
 			label(kind(t.kind())+" · "+Editor.gaugeName(t.width()),TEAL);
+			if (!t.problem().isBlank()) paragraph("待校正 · "+t.problem(),RED);
+			if (t.iceLift()) label("已标记实测升降",TEAL);
+			for (var stop:t.stops()) row("停靠 "+xyz(stop),()->{cam.focus(stop); cam.zoom=16;});
+			for (var zone:t.locks()) paragraph("禁切 "+xyz(zone.min())+" 至 "+xyz(zone.max()),RED);
 			label(t.sizeX()+" × "+t.sizeY()+" × "+t.sizeZ()+" · "+t.blocks().size()+" 块",WHITE);
 			label("高差 "+t.rise()+" · 跨距 "+t.run()+" · 周期 "+t.repeat(),MUTED);
 			if (t.protectedCut() || t.machine()) label(t.machine()?"红石整机 · 禁切":"保护区域 · 禁切",GOLD);
@@ -217,7 +231,7 @@ final class Workshop extends ToolScreen {
 			for (Port p:t.ports()) row(p.outward().getName()+" "+p.center().toShortString(),() -> {
 				cam.focus(p.center()); cam.zoom=16; mark=p.center();
 			});
-			if (editable) corrections(t);
+			if (editable && !busy) corrections(t);
 			label("全部样板",TEAL);
 			for (int i=0;i<pieces.size();i++) {
 				int n=i;
@@ -228,6 +242,24 @@ final class Workshop extends ToolScreen {
 		g.getMatrices().pop();
 	}
 
+	private void drawZone(BlockPos a,BlockPos b,int color) {
+		int[] xs={Math.min(a.getX(),b.getX()),Math.max(a.getX(),b.getX())};
+		int[] ys={Math.min(a.getY(),b.getY()),Math.max(a.getY(),b.getY())};
+		int[] zs={Math.min(a.getZ(),b.getZ()),Math.max(a.getZ(),b.getZ())};
+		for (int n=0;n<8;n++) {
+			double x=xs[n&1]+((n&1)==0?-.5:.5);
+			double y=ys[n>>1&1]+((n&2)==0?-.5:.5);
+			double z=zs[n>>2]+((n&4)==0?-.5:.5);
+			if ((n&1)==0) edge(x,y,z,xs[1]+.5,y,z,color);
+			if ((n&2)==0) edge(x,y,z,x,ys[1]+.5,z,color);
+			if ((n&4)==0) edge(x,y,z,x,y,zs[1]+.5,color);
+		}
+	}
+
+	private void edge(double x,double y,double z,double x1,double y1,double z1,int color) {
+		cam.line(g,cam.sx(x,z),cam.sy(x,y,z),cam.sx(x1,z1),cam.sy(x1,y1,z1),1,color);
+	}
+
 	private void corrections(Template t) {
 		label("校正 · "+(mark==null?"未选中":mark.toShortString()),TEAL);
 		String pos=mark==null?"0 0 0":xyz(mark);
@@ -236,6 +268,10 @@ final class Workshop extends ToolScreen {
 		pair("拆分",() -> input("切割轴及坐标 · 例如 x 3","x "+(mark==null?1:mark.getX()),v -> edit("split",v)),
 			"合并",() -> input("输入同文件的另一件编号","",v -> edit("merge",""+(Integer.parseInt(v)-1))));
 		row("标记不可裁切区域",() -> input("两角 X Y Z，留空整件禁切",corner==null?"":pos+" "+xyz(corner),v -> edit("lock",v)));
+		row("剔除录入环境",() -> input("仅剔除模板选区，不会删除世界方块",pos+" "+(corner==null?pos:xyz(corner)),
+			v->edit("exclude",v)));
+		if (t.kind()==Kind.STATION) row("新增停靠点",()->input("选中轨道或冰面 · X Y Z",pos,v->edit("stop",v)));
+		if (t.width()>0 && !t.iceLift()) row("确认升降实测",()->confirm("已驾船验证升降通道可通行？",()->edit("lift","")));
 		for (Direction d:Direction.Type.HORIZONTAL) {
 			String dir=d.getName();
 			if (t.ports().stream().anyMatch(p -> p.outward()==d)) pair(dir,() -> port(dir,pos),"删除接口",() -> edit("remove",dir));
