@@ -1,0 +1,58 @@
+﻿[server-standalone.log]
+[20:26:30] [Server thread/INFO] (zongheng) 专服启动检查 · 样板 31 · ATP false
+[server-atp.log]
+[20:27:00] [Server thread/INFO] (zongheng) 专服启动检查 · 样板 31 · ATP true
+[restart-1.log]
+[20:39:28] [Server thread/INFO] (zongheng) 重启测试读取 · 阶段 BUILDING 进度 0 已装 0
+[20:39:28] [Server thread/INFO] (zongheng) 重启测试保存 · 阶段 BUILDING 进度 512 已装 0 命名牌 null 按钮 null
+[restart-2.log]
+[20:39:46] [Server thread/INFO] (zongheng) 重启测试读取 · 阶段 PAUSED 进度 512 已装 0
+[20:39:49] [Server thread/INFO] (zongheng) 重启测试保存 · 阶段 BUILT 进度 1892 已装 1 命名牌 2 按钮 21
+[restart-3.log]
+[20:40:05] [Server thread/INFO] (zongheng) 重启测试读取 · 阶段 PAUSED 进度 1892 已装 1
+[20:40:42] [Server thread/INFO] (zongheng) 重启测试保存 · 阶段 LOADED 进度 1892 已装 12 命名牌 24 按钮 252
+[restart-4.log]
+[20:40:58] [Server thread/INFO] (zongheng) 重启测试读取 · 阶段 LOADED 进度 1892 已装 12
+[20:41:00] [Server thread/INFO] (zongheng) 重启测试保存 · 阶段 LOADED 进度 1892 已装 12 命名牌 24 按钮 252
+[client-independent-verified.log]
+[20:16:29] [Render thread/INFO] (zongheng) 纵横客户端测试 · 创建独立世界 Zongheng-check-6a8088d4-f15a-4d59-931e-debbf8b1e151
+[20:16:36] [Render thread/INFO] (zongheng) 纵横客户端测试 · 已收到服务端预览 596 格
+[20:16:36] [Render thread/INFO] (zongheng) 纵横客户端测试 · 完成预览与视图切换
+[20:16:37] [Render thread/INFO] (zongheng) 纵横客户端测试 · 草稿交料与缺料开工均被拒绝
+[20:16:39] [Render thread/INFO] (zongheng) 纵横客户端测试 · 分批交料完成，障碍触发暂停 26, -58, 9
+[20:16:43] [Render thread/INFO] (zongheng) 纵横客户端测试 · 续建后复核通过，工程共 596 格，实体方块 368，实交 {minecraft:lever=60, minecraft:oak_log=112, minecraft:oak_wood=2, minecraft:powered_rail=112, minecraft:rail=2, minecraft:smooth_stone_slab=80}
+[20:16:50] [Render thread/INFO] (zongheng) 纵横客户端测试 · 两辆箱子矿车均已靠右抵达对应转角出口
+[20:16:51] [Render thread/INFO] (zongheng) 纵横客户端测试 · 通车后 ATP 状态 未安装兼容 ATP，独立运行
+[final-atp-client.log]
+[20:30:42] [Render thread/INFO] (zongheng) 纵横客户端测试 · 创建独立世界 Zongheng-check-8381ce1d-8199-4d81-a3b0-cb29f0852d4a
+[20:30:48] [Render thread/INFO] (zongheng) 纵横客户端测试 · 已收到服务端预览 596 格
+[20:30:49] [Render thread/INFO] (zongheng) 纵横客户端测试 · 完成预览与视图切换
+[20:30:50] [Render thread/INFO] (zongheng) 纵横客户端测试 · 草稿交料与缺料开工均被拒绝
+[20:30:52] [Render thread/INFO] (zongheng) 纵横客户端测试 · 分批交料完成，障碍触发暂停 17, -58, 2
+[20:30:56] [Render thread/INFO] (zongheng) 纵横客户端测试 · 续建后复核通过，工程共 596 格，实体方块 368，实交 {minecraft:lever=60, minecraft:oak_log=112, minecraft:oak_wood=2, minecraft:powered_rail=112, minecraft:rail=2, minecraft:smooth_stone_slab=80}
+[20:31:03] [Render thread/INFO] (zongheng) 纵横客户端测试 · 两辆箱子矿车均已靠右抵达对应转角出口
+[20:31:04] [Render thread/INFO] (zongheng) 纵横客户端测试 · 通车后 ATP 状态 已同步 2 段 / 0 站 · v28
+[20:31:09] [Render thread/INFO] (zongheng) 纵横客户端测试 · 断轨后 ATP 状态 待修复 1 格 -15, -58, -17 · 已同步 3 段 / 0 站 · v30
+[20:31:15] [Render thread/INFO] (zongheng) 纵横客户端测试 · 恢复后 ATP 状态 已同步 2 段 / 0 站 · v33
+[20:31:20] [Render thread/INFO] (zongheng) 纵横客户端测试 · 停用后 ATP 状态 已撤回 · v35
+[strict-client/logs/latest.log]
+[20:24:04] [Render thread/INFO] (zongheng) 纵横客户端测试 · 创建独立世界 Zongheng-check-b8d65837-e265-423b-b9e3-0e72e9df2ac1
+[20:24:09] [Server thread/INFO] (zongheng) ATP 严格联测 · 7 格冰道，两城已登记，已同步 1 段 / 2 站 · v3
+[20:24:12] [Server thread/INFO] (zongheng) ATP 严格联测 · 等待路网更新完成
+[20:24:14] [Server thread/INFO] (zongheng) ATP 严格联测 · 等待路网更新完成
+[20:24:15] [Server thread/INFO] (zongheng) ATP 严格联测 · 等待路网更新完成
+[20:24:16] [Server thread/INFO] (zongheng) ATP 严格联测 · 等待路网更新完成
+[20:24:17] [Server thread/INFO] (zongheng) ATP 严格联测 · 权限 0 站外被拒绝 [ATP-3002] 严格模式需要靠近有效站点
+[20:24:20] [Server thread/INFO] (zongheng) ATP 严格联测 · 权限 0 到达终点 (-8.5, 91.0, 18.5)
+[20:24:22] [Server thread/INFO] (zongheng) ATP 严格联测 · 权限 0 返回起点 (-8.5, 91.0, -29.5)
+[20:24:22] [Server thread/INFO] (zongheng) ATP 严格联测 · 往返验证通过，测试道路和城市已撤回
+[gametest-standalone.log]
+[20:42:01] [Server thread/INFO] (zongheng) GameTest 5 格冰船通过直道、隧道及直角弯，抵达 (1.4897422499999996E7, 259.0, -1.1938870827679586E7)
+[20:42:01] [Server thread/INFO] (zongheng) GameTest 7 格冰船通过直道、隧道及直角弯，抵达 (1.4897422499999996E7, 271.0, -1.1938870827679586E7)
+[20:42:01] [Server thread/INFO] (zongheng) 跨海铁路与车站完工，共 3825 格，重载续建自 576，共交料 12 批
+[20:42:03] [Server thread/INFO] (Minecraft) All 6 required tests passed :)
+[gametest-atp.log]
+[20:42:21] [Server thread/INFO] (zongheng) GameTest 5 格冰船通过直道、隧道及直角弯，抵达 (-1.2703046500000004E7, 259.0, -9657061.827679586)
+[20:42:21] [Server thread/INFO] (zongheng) GameTest 7 格冰船通过直道、隧道及直角弯，抵达 (-1.2703046500000004E7, 271.0, -9657061.827679586)
+[20:42:21] [Server thread/INFO] (zongheng) 跨海铁路与车站完工，共 3825 格，重载续建自 576，共交料 12 批
+[20:42:26] [Server thread/INFO] (Minecraft) All 6 required tests passed :)
