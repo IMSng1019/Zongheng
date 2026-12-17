@@ -30,7 +30,7 @@ final class GhostRenderer {
 		for(int i=0;i<39;i++) distanceBands.add(new ArrayList<>());
 	}
 
-	void draw(WorldRenderContext context,View view,List<List<Cell>> groups,boolean clearance,Clip clip,java.util.Set<BlockPos> done) {
+	void draw(WorldRenderContext context,View view,List<List<Cell>> groups,boolean clearance,Clip clip,java.util.Set<BlockPos> done,boolean repair) {
 		var world=context.world();
 		var eye=context.camera().getPos();
 		for(var band:distanceBands) band.clear();
@@ -39,7 +39,7 @@ final class GhostRenderer {
 		for (List<Cell> group:groups) {
 			for (Cell cell:group) {
 				var p=cell.pos();
-				if (!clip.contains(p) || !p.isWithinDistance(eye,48) || view.unknown().contains(p.asLong())) continue;
+				if (!clip.contains(p) || !p.isWithinDistance(eye,48) || !repair && view.unknown().contains(p.asLong())) continue;
 				if (!world.getChunkManager().isChunkLoaded(p.getX()>>4,p.getZ()>>4)) continue;
 				if (context.frustum()!=null && !context.frustum().isVisible(new Box(p).expand(.15))) continue;
 				double x=p.getX()+.5-eye.x,y=p.getY()+.5-eye.y,z=p.getZ()+.5-eye.z;
@@ -55,8 +55,8 @@ final class GhostRenderer {
 			var p=cell.pos();
 			var target=cell.state();
 			var actual=world.getBlockState(p);
-			if(done.contains(p) && actual!=target && !view.blocked().contains(p.asLong())) {
-				if(zongheng.modid.server.Construction.stable(cell,actual)) continue;
+			if(!repair && (done.contains(p) || view.keep().contains(p.asLong())) && actual!=target && !view.blocked().contains(p.asLong())) {
+				if(zongheng.modid.server.Construction.stable(view.plan(),cell,actual)) continue;
 				frames.add(new Box(p).offset(-eye.x,-eye.y,-eye.z).expand(.008));
 				colors.add(ToolScreen.GOLD);
 				if (--remaining==0) break render;

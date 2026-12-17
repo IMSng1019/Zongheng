@@ -5,27 +5,49 @@ import java.util.Arrays;
 
 final class Clip {
 	final int[] min=new int[3], max=new int[3];
+	private int roof=Integer.MAX_VALUE;
 	Clip() { reset(); }
 
+	boolean cutaway() { return roof!=Integer.MAX_VALUE; }
+	int ceiling() { return Math.min(max[1],roof); }
+	void cutAt(int level) { roof=level; }
+	void reveal(BlockPos p) {
+		if (cutaway() && p.getY()>roof) roof=p.getY();
+		if (!contains(p)) {
+			var level=roof;
+			reset();
+			roof=level;
+		}
+	}
+
 	void reset() {
+		roof=Integer.MAX_VALUE;
 		Arrays.fill(min,Integer.MIN_VALUE);
 		Arrays.fill(max,Integer.MAX_VALUE);
 	}
 
 	record Range(int left,int bottom,int north,int right,int top,int south) {}
-	Range key() { return new Range(min[0],min[1],min[2],max[0],max[1],max[2]); }
+	Range key() { return new Range(min[0],min[1],min[2],max[0],ceiling(),max[2]); }
 
 	boolean contains(BlockPos p) {
 		return p.getX()>=min[0] && p.getX()<=max[0] && p.getY()>=min[1]
-			&& p.getY()<=max[1] && p.getZ()>=min[2] && p.getZ()<=max[2];
+			&& p.getY()<=ceiling() && p.getZ()>=min[2] && p.getZ()<=max[2];
 	}
 
 	boolean intersects(BlockPos p) {
 		return p.getX()+15>=min[0] && p.getX()<=max[0] && p.getY()+15>=min[1]
-			&& p.getY()<=max[1] && p.getZ()+15>=min[2] && p.getZ()<=max[2];
+			&& p.getY()<=ceiling() && p.getZ()+15>=min[2] && p.getZ()<=max[2];
 	}
 
 	void rows(ToolScreen screen) {
+		if (cutaway()) {
+			screen.row("透视顶层 Y "+roof,()->screen.input("查看这一层及以下的规划",""+roof,s->{
+				int y=Integer.parseInt(s);
+				if (y < -2048 || y>2047) throw new IllegalArgumentException("顶层超出坐标范围");
+				roof=y;
+			}));
+			screen.pair("降低 1 格",()->roof=Math.max(-2048,roof-1),"升高 1 格",()->roof=Math.min(2047,roof+1));
+		}
 		for(int i=0;i<3;i++) {
 			int a=i;
 			String axis="XYZ".substring(i,i+1);

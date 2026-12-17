@@ -113,11 +113,16 @@ public final class RoutePlanner {
 		return plan(draft, Map.of(draft.preset(),templates), terrain, maxCells);
 	}
 
-	public static Plan plan(Draft draft, Map<String,List<Template>> templates, Terrain terrain, int maxCells) {
+	static RoutePlanner prepare(Draft draft, Map<String,List<Template>> templates, Terrain terrain, int maxCells) {
 		if (!templates.keySet().containsAll(draft.presets())) throw new IllegalArgumentException("缺少分段套装版本");
 		List<String> segments = new ArrayList<>();
 		for (int i=0; i+1<draft.points().size(); i++) segments.add(draft.segment(i));
-		RoutePlanner initial = new RoutePlanner(draft, templates, terrain, maxCells, segments);
+		return new RoutePlanner(draft, templates, terrain, maxCells, segments);
+	}
+
+	public static Plan plan(Draft draft, Map<String,List<Template>> templates, Terrain terrain, int maxCells) {
+		RoutePlanner initial = prepare(draft, templates, terrain, maxCells);
+		List<String> segments = initial.segments;
 		Plan base = initial.build();
 		if (initial.extensions.isEmpty()) return base;
 
@@ -177,10 +182,13 @@ public final class RoutePlanner {
 	}
 
 	void bridge(Piece piece, BlockPos origin, BlockRotation rotation) {
+		var previous = out.section;
+		out.section = Layout.Section.BRIDGE;
 		spans.computeIfAbsent(piece, Bridge::new).place(out, origin, rotation);
+		out.section = previous;
 	}
 
-	private Plan build() {
+	Plan build() {
 		List<Point> points = draft.points();
 		if (points.size() < 2) {
 			out.error(points.isEmpty() ? BlockPos.ORIGIN : points.get(0).pos(), "至少需要起点和终点");

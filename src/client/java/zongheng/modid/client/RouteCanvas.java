@@ -73,14 +73,81 @@ final class RouteCanvas {
 		}
 	}
 
+	void reference(List<BlockPos> points) {
+		for (int i=1;i<points.size();i++) {
+			var a=points.get(i-1);
+			var b=points.get(i);
+			if (!clip.contains(a) && !clip.contains(b)) continue;
+			cam.line(screen.g,a,b,2.2,0xd674b5ff);
+		}
+	}
+
+	/** Only the server's center line is used. Straight compressed runs are interpolated in block space. */
+	BlockPos snapReference(List<BlockPos> path,double x,double y) {
+		BlockPos best=null;
+		double distance=Math.max(5,cam.zoom*.72);
+		for (int i=1;i<path.size();i++) {
+			var a=path.get(i-1);
+			var b=path.get(i);
+			int dx=b.getX()-a.getX(),dy=b.getY()-a.getY(),dz=b.getZ()-a.getZ();
+			int length=Math.max(Math.abs(dx),Math.abs(dz));
+			if (length==0 || dx!=0 && dz!=0) continue;
+			double ax=cam.sx(a.getX(),a.getZ()),ay=cam.sy(a.getX(),a.getY(),a.getZ());
+			double u=cam.sx(b.getX(),b.getZ())-ax, v=cam.sy(b.getX(),b.getY(),b.getZ())-ay;
+			double t=((x-ax)*u+(y-ay)*v)/Math.max(1e-10,u*u+v*v);
+			int n=(int)Math.round(Math.min(1,Math.max(0,t))*length);
+			var p=a.add(Integer.signum(dx)*n,(int)Math.round((double)n*dy/length),Integer.signum(dz)*n);
+			if (!clip.contains(p)) continue;
+			double d=Math.hypot(cam.sx(p.getX(),p.getZ())-x,cam.sy(p.getX(),p.getY(),p.getZ())-y);
+			if (d<distance) { distance=d; best=p; }
+		}
+		return best;
+	}
+
+	void selectBox(double x0,double y0,double x1,double y1,boolean extend) {
+		if (!extend) edit.select(-1,false);
+		for (int i=0;i<edit.points.size();i++) {
+			var p=edit.points.get(i).pos();
+			if (!clip.contains(p) || edit.includes(i)) continue;
+			int x=cam.px(p), y=cam.py(p);
+			if (x>=Math.min(x0,x1) && x<=Math.max(x0,x1) && y>=Math.min(y0,y1) && y<=Math.max(y0,y1))
+				edit.toggle(i);
+		}
+	}
+
+	// Snap to the actual surveyed height. During a drag the neighboring legs move too.
+	BlockPos snapToRoute(View view,double x,double y,boolean moving) {
+		for (var snap:snappable(view,x,y)) {
+			int i=snap.leg();
+			if (moving && (edit.includes(i) || edit.includes(i+1))) continue;
+			return snap.pos();
+		}
+		return null;
+	}
+
+	BlockPos align(BlockPos target,int index) {
+		int limit=(int)Math.min(6,Math.floor(6/cam.zoom));
+		int dx=limit+1, dz=limit+1;
+		int x=target.getX(), z=target.getZ();
+		for (int i=0;i<edit.points.size();i++) {
+			if (index<edit.points.size() && edit.includes(i)) continue;
+			BlockPos p=edit.points.get(i).pos();
+			int u=Math.abs(p.getX()-target.getX()),v=Math.abs(p.getZ()-target.getZ());
+			if (u<dx) { x=p.getX(); dx=u; }
+			if (v<dz) { z=p.getZ(); dz=v; }
+		}
+		return new BlockPos(x,target.getY(),z);
+	}
+
 	record Snap(int leg,BlockPos pos,double distance,double depth) {}
 	List<Snap> snappable(View view,double x,double y) {
 		if(view==null || view.plan().centers().size()<2) return List.of();
 		var centers=view.plan().centers();
 		var candidates=new ArrayList<Snap>();
 		int from=0;
-		for (int i=0;i+1<edit.points.size();i++) {
-			BlockPos a=edit.points.get(i).pos(), b=edit.points.get(i+1).pos();
+		var points=view.info().draft().points();
+		for (int i=0;i+1<points.size();i++) {
+			BlockPos a=points.get(i).pos(), b=points.get(i+1).pos();
 			int to=from+Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ());
 			Snap best=null;
 			for(int j=from;j<=to && j<centers.size();j++) {

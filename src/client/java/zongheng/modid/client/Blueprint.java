@@ -25,6 +25,7 @@ final class Blueprint {
 	private final List<Cell> cells;
 	private final Map<Long,List<Cell>> chunks = new HashMap<>();
 	private final View view;
+	private boolean repair;
 	private final Map<BlockPos,List<Cell>> sections=new LinkedHashMap<>();
 	private List<BlockPos> bounds=List.of();
 	private final Set<BlockPos> anchors=new HashSet<>();
@@ -48,15 +49,20 @@ final class Blueprint {
 	}
 
 	Blueprint(View view) {
-		this.view = view;
-		this.cells = view.plan().cells();
+		this(view,view.plan().cells(),false);
+	}
+
+	Blueprint(View view,List<Cell> cells,boolean repair) {
+		this.view=view;
+		this.cells=cells;
+		this.repair=repair;
 		int n=0;
 		for (Cell cell : cells) {
 			chunks.computeIfAbsent(new ChunkPos(cell.pos()).toLong(), k->new ArrayList<>()).add(cell);
-			if(n++<view.info().completed()) done.add(cell.pos());
+			if (!repair && n++<view.info().completed()) done.add(cell.pos());
 		}
 		index();
-		mark(view.plan());
+		if (!repair) mark(view.plan());
 	}
 
 	private void index() {
@@ -181,7 +187,7 @@ final class Blueprint {
 	}
 
 	private void collect(MapCamera cam,int width,int height,Clip clip,boolean clearance) {
-		var key=cam.view(clip.max[1],clearance);
+		var key=cam.view(clip.ceiling(),clearance);
 		if (key.equals(last) && clip.key().equals(lastRange)) return;
 		last=key;
 		lastRange=clip.key();
@@ -199,19 +205,28 @@ final class Blueprint {
 		sampled=visible.size()>6800;
 		if (sampled) {
 			int grid=Math.max(2,(int)Math.ceil(Math.sqrt((long)width*height/5800.0)));
-			Map<Long,Cell> bins=new HashMap<>();
-			Map<Long,Integer> totals=new HashMap<>();
+			// A dense screen-space grid avoids boxed maps and per-cell allocation at world scale.
+			int cols=(width+grid-1)/grid+2;
+			Cell[] bins=new Cell[cols*((height+grid-1)/grid+2)];
+			int[] totals=new int[bins.length], ranks=new int[bins.length];
 			for (var c:visible) {
-				long bin=ChunkPos.toLong(Math.floorDiv(cam.px(c.pos()),grid),Math.floorDiv(cam.py(c.pos()),grid));
-				Cell prev=bins.get(bin);
-				if(prev==null || priority(c)>priority(prev) ||
-						(priority(c)==priority(prev) && cam.depth(c.pos())>cam.depth(prev.pos()))) bins.put(bin,c);
-				totals.merge(bin,1,Integer::sum);
+				int col=Math.max(0,Math.min(cols-1,1+Math.floorDiv(cam.px(c.pos()),grid)));
+				int row=Math.max(0,Math.min(bins.length/cols-1,1+Math.floorDiv(cam.py(c.pos())-HEADER,grid)));
+				int bin=row*cols+col;
+				var prev=bins[bin];
+				int rank=priority(c);
+				if (prev==null || rank>ranks[bin] || rank==ranks[bin] && cam.depth(c.pos())>cam.depth(prev.pos())) {
+					bins[bin]=c;
+					ranks[bin]=rank;
+				}
+				totals[bin]++;
 			}
 			visible.clear();
-			for (var b:bins.entrySet()) {
-				visible.add(b.getValue());
-				counts.put(b.getValue().pos(),totals.get(b.getKey()));
+			for (int i=0;i<bins.length;i++) {
+				Cell winner=bins[i];
+				if (winner==null) continue;
+				visible.add(winner);
+				counts.put(winner.pos(),totals[i]);
 			}
 			visible.sort(Comparator.comparingInt(this::priority));
 		} else visible.sort(Comparator.comparingDouble(c->cam.depth(c.pos())));
@@ -252,24 +267,29 @@ final class Blueprint {
 		render(screen,cam,model,clip,clearance,false);
 	}
 
-	@SuppressWarnings("deprecation")
 	void render(ToolScreen screen,MapCamera cam,boolean model,Clip clip,boolean clearance,boolean stale) {
+		render(screen,cam,model,clip,clearance,stale,null);
+	}
+
+	@SuppressWarnings("deprecation")
+	void render(ToolScreen screen,MapCamera cam,boolean model,Clip clip,boolean clearance,boolean stale,BuildPlayback preview) {
 		collect(cam,screen.mapW,screen.mapH,clip,clearance);
-		screen.g.draw(()->drawVisible(screen,cam,model,stale));
-		if(stale) return;
+		screen.g.draw(()->drawVisible(screen,cam,model,stale,preview));
+		if(stale || preview!=null && preview.active()) return;
 		if(!markers.isEmpty() || view!=null) {
 			for(var p:markers) if(clip.contains(p)) screen.g.drawBorder(cam.px(p)-4,cam.py(p)-4,9,9,RED);
 		}
 		if (hover!=null && sampled) screen.hint+=" · 此处 "+counts.getOrDefault(hover.pos(),1)+" 格";
 	}
 
-	private void drawVisible(ToolScreen screen, MapCamera cam, boolean model,boolean stale) {
+	private void drawVisible(ToolScreen screen, MapCamera cam, boolean model,boolean stale,BuildPlayback preview) {
 		DrawContext g = screen.g;
 		hover = null;
 		double r = Math.max(2, cam.zoom * .61);
 		boolean detailed = !stale && model && cam.zoom >= 5 && visible.size() < 1400;
 		var manager = MinecraftClient.getInstance().getBlockRenderManager();
 		for (Cell cell : visible) {
+			if (preview!=null && !preview.includes(cell)) continue;
 			BlockPos p = cell.pos();
 			int color = stale ? 0x85495155 : color(cell);
 			boolean air = cell.state().isAir();
@@ -292,11 +312,11 @@ final class Blueprint {
 
 	/** Only visible surface, no world generation or scanning for underground blocks. */
 	@SuppressWarnings("deprecation")
-	static void surface(ToolScreen screen, MapCamera cam) {
-		screen.g.draw(() -> drawSurface(screen,cam));
+	static void surface(ToolScreen screen, MapCamera cam,Clip clip) {
+		screen.g.draw(() -> drawSurface(screen,cam,clip));
 	}
 
-	private static void drawSurface(ToolScreen screen, MapCamera cam) {
+	private static void drawSurface(ToolScreen screen, MapCamera cam,Clip clip) {
 		var world = MinecraftClient.getInstance().world;
 		if (world == null) return;
 		if (surfaceWorld.get()!=world || surfaceEpoch!=world.getTime()/10 || surfaceCache.size()>32768) {
@@ -320,7 +340,11 @@ final class Blueprint {
 				cached=new Surface(pos,world.getBlockState(pos).getMapColor(world,pos).color);
 				surfaceCache.put(key,cached);
 			}
-			cam.tile(screen.g,cached.pos(),stride,0x39000000|cached.tint());
+			if (clip.cutaway() && cached.pos().getY()>clip.ceiling()) {
+				// Only indicate overburden from surface height. Never sample hidden blocks.
+				int depth=Math.min(40,cached.pos().getY()-clip.ceiling());
+				cam.tile(screen.g,cached.pos().withY(clip.ceiling()),stride,((14+depth)<<24)|0x849cc2);
+			} else cam.tile(screen.g,cached.pos(),stride,0x39000000|cached.tint());
 		}
 	}
 
@@ -329,7 +353,7 @@ final class Blueprint {
 	void project(WorldRenderContext context,boolean clearance,Clip clip) {
 		if (view==null || context.consumers()==null ||
 			!context.world().getRegistryKey().getValue().toString().equals(view.info().dimension())) return;
-		ghosts.draw(context,view,nearby(context.camera().getPos()),clearance,clip,done);
+		ghosts.draw(context,view,nearby(context.camera().getPos()),clearance,clip,done,repair);
 	}
 
 	List<List<Cell>> nearby(net.minecraft.util.math.Vec3d eye) {

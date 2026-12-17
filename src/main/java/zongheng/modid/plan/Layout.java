@@ -5,6 +5,7 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.util.math.BlockPos;
 import zongheng.modid.Model.*;
+import zongheng.modid.template.Material;
 
 import java.util.*;
 
@@ -23,6 +24,12 @@ final class Layout {
 	private final Set<Issue> problems = new LinkedHashSet<>();
 	private final Set<Long> unknown = new HashSet<>();
 	private int operations;
+	// Candidate pricing records the first insertion of each physical block. A renamed
+	// custom template cannot move an item between categories by changing its title.
+	enum Section { ROAD, BRIDGE, TUNNEL }
+	Section section = Section.ROAD;
+	boolean price;
+	int materials, bridgeItems, tunnelItems;
 
 	Layout(Terrain terrain, int maxCells) {
 		this.terrain = terrain;
@@ -49,6 +56,13 @@ final class Layout {
 		if (pier && terrain.blocked(pos)) error(pos, "墩位侵占保护区或已有道路，请调整桥跨");
 		if (++operations > maxCells * 4L) throw new IllegalArgumentException("结构重叠过多，请拆分路线");
 		Cell old = targets.putIfAbsent(pos, new Cell(pos, state, name, derived, pier));
+		if (price && old == null && !state.isAir()) {
+			int count = Material.count(state);
+			for (int n : Material.extra(state).values()) count += n;
+			materials += count;
+			if (section == Section.BRIDGE) bridgeItems += count;
+			if (section == Section.TUNNEL) tunnelItems += count;
+		}
 		if (old != null && old.state() != state) {
 			String reason = old.state().isAir() || state.isAir() ? "净空被占用" : "结构冲突";
 			error(pos, reason + " · " + name + " / " + old.source() + "，请拉开间距或调整高度");

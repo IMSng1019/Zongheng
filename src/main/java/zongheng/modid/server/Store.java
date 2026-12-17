@@ -5,12 +5,15 @@ import zongheng.modid.Model.*;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.nio.channels.FileChannel;
 
 final class Store {
 	static final class State {
+		boolean checkedArchives;
 		Map<UUID,Transfer> transfers = new HashMap<>();
 		Map<String,Project> projects = new LinkedHashMap<>();
+		Map<String,Project> withdrawals = new LinkedHashMap<>();
 		Map<String,Archive> archives = new LinkedHashMap<>();
 		Map<UUID,Map<String,Integer>> refunds = new HashMap<>();
 		Map<String,Library> presets = new LinkedHashMap<>();
@@ -32,22 +35,32 @@ final class Store {
 		String id=UUID.randomUUID().toString(),title,author;
 		UUID owner;
 		int version;
-		boolean published,pending;
+		boolean published,pending,shelved;
 
 		Preset info(UUID user) {
-			return new Preset(id,title,author,version,published,pending,owner.equals(user));
+			return new Preset(id,title,author,version,published,pending,owner.equals(user),shelved);
 		}
 	}
 	record Upload(Map<String,byte[]> files,List<String> edits) {}
 	final Path dir;
 	final State data;
 	boolean broken;
+	private final Queue<Archive> legacy=new ArrayDeque<>();
+	private CompletableFuture<Project> migration;
+	private boolean migrationFailed;
 
 	Store(Path dir) {
 		this.dir=dir;
 		try {
 			Files.createDirectories(dir);
 			data=Files.exists(dir.resolve("world.gz"))?read("world.gz",State.class):new State();
+			if (data.archives.isEmpty()) data.checkedArchives=true;
+			else if (!data.checkedArchives) {
+				var latest=new LinkedHashMap<String,Archive>();
+				for (var a:data.archives.values()) if (!data.projects.containsKey(a.id()) && !data.withdrawals.containsKey(a.id()))
+					latest.put(a.id(),a);
+				legacy.addAll(latest.values());
+			}
 			for (Project p:List.copyOf(data.projects.values())) {
 				if (p.before!=null && p.beforeVersion==0) p.beforeVersion=p.version-1;
 				p.submitted=p.reviewed();
@@ -77,6 +90,45 @@ final class Store {
 			p.operating=operating;
 		}
 		data.archives.put(entry.file(),entry);
+		// An offline adapter may still own roads after the last draft is archived.
+		if (operating==null) rememberWithdrawal(p);
+	}
+
+	// Version 1.4 kept receipts in archived metadata without a retry index.
+	// Read at most one record in the background. Never open historical plans.
+	void migrateOne(Executor executor) {
+		if (data.checkedArchives || broken) return;
+		if (migration!=null) {
+			if (!migration.isDone()) return;
+			var entry=legacy.remove();
+			try {
+				Project p=migration.join();
+				if (!entry.id().equals(p.id) || entry.version()!=p.version || entry.stage()!=p.stage)
+					throw new IllegalStateException("归档索引不一致");
+				if (!data.projects.containsKey(p.id)) rememberWithdrawal(p);
+			} catch (RuntimeException failure) {
+				migrationFailed=true;
+				zongheng.modid.Zongheng.LOGGER.warn("旧归档 {} 撤回记录核对失败，重启重试",entry.file(),failure);
+			}
+			migration=null;
+		}
+		if (!legacy.isEmpty()) {
+			String file=legacy.element().file();
+			migration=CompletableFuture.supplyAsync(()->read(file,Project.class),executor);
+		} else if (!migrationFailed) data.checkedArchives=true;
+	}
+
+	private void rememberWithdrawal(Project p) {
+		if (!p.registered.isEmpty() || !p.pendingRegistration.isEmpty()) {
+			Project retry=new Project();
+			retry.id=p.id;
+			retry.dimension=p.dimension;
+			retry.stage=Stage.RETIRED;
+			retry.draft=new Draft(p.draft.title(),"default",p.draft.width(),List.of(),Map.of(),Map.of());
+			retry.registered.putAll(p.registered);
+			retry.pendingRegistration.putAll(p.pendingRegistration);
+			data.withdrawals.put(p.id,retry);
+		}
 	}
 
 	Archive find(String id,int version) {
@@ -85,9 +137,14 @@ final class Store {
 
 	List<Summary> page(UUID user,boolean op,int page) {
 		if (page<0) throw new IllegalArgumentException("归档页码无效");
+		return archiveEntries(user,op,page,20);
+	}
+
+	List<Summary> archiveEntries(UUID user,boolean op,int page,int count) {
+		if (page<0) throw new IllegalArgumentException("归档页码无效");
 		var entries=new ArrayList<>(data.archives.values());
 		Collections.reverse(entries);
-		return entries.stream().filter(a->a.visible(user,op)).skip(20L*page).limit(20).map(a->a.info(user)).toList();
+		return entries.stream().filter(a->a.visible(user,op)).skip(20L*page).limit(count).map(a->a.info(user)).toList();
 	}
 
 	Project archived(Archive entry) {

@@ -12,6 +12,9 @@
 			"zongheng.modid.server.RailGameTests",
 			"zongheng.modid.server.SurvivalGameTests",
 			"zongheng.modid.server.JunctionGameTests",
+			"zongheng.modid.server.OperationsGameTests",
+			"zongheng.modid.server.TeamGameTests",
+			"zongheng.modid.server.WithdrawalGameTests",
 			"zongheng.modid.server.AtpGameTests"
 		]
 	},

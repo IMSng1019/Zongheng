@@ -59,9 +59,9 @@ final class Atp {
 
 	static void tick(MinecraftServer server, Store store, int budget) {
 		var service = Integration.INSTANCE;
-		List<Project> candidates = store.data.projects.values().stream()
+		var candidates = java.util.stream.Stream.concat(store.data.projects.values().stream(),store.data.withdrawals.values().stream())
 				.map(Atp::operating)
-				.filter(p -> !p.busy && !p.recover && (p.stage == Stage.OPEN ||
+				.filter(p -> !p.busy && !p.recover && p.prepared.isEmpty() && p.filling==null && (p.stage == Stage.OPEN ||
 						service != null && (!p.registered.isEmpty() || !p.pendingRegistration.isEmpty())))
 				.filter(p -> p.nextAudit <= server.getTicks()).toList();
 		if (candidates.isEmpty()) return;
@@ -75,7 +75,9 @@ final class Atp {
 			Map<String, String> before = Map.copyOf(project.registered);
 			boolean pending = service != null && !project.pendingRegistration.isEmpty();
 			String result = service == null ? "未安装兼容 ATP，独立运行" : service.reconcile(server, store, project);
-			if (!before.equals(project.registered) || !result.equals(project.atp) || project.auditChanged ||
+			boolean finished = project.registered.isEmpty() && project.pendingRegistration.isEmpty()
+					&& store.data.withdrawals.remove(project.id,project);
+			if (finished || !before.equals(project.registered) || !result.equals(project.atp) || project.auditChanged ||
 					pending || service != null && !project.pendingRegistration.isEmpty()) {
 				project.atp = result;
 				project.auditChanged = false;

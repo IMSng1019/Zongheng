@@ -35,7 +35,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 	private BlockPos breakAt;
 	private net.minecraft.block.BlockState original;
 	private ChestMinecartEntity eastbound, northbound;
-	private boolean passedEast, passedNorth;
+	private boolean passedEast, passedNorth, mapChecked, assigned;
 	private int rideTicks;
 	private java.util.concurrent.CompletableFuture<Void> fixture;
 	private zongheng.modid.server.ClientCheckAtp strict;
@@ -108,6 +108,19 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				case 5 -> {
 					screenshot(mc,"model");
 					Zongheng.LOGGER.info("纵横客户端测试 · 完成预览与视图切换");
+					invoke("toggleCutaway");
+					invoke("startPlayback");
+					for (int i=0;i<260;i++) ((BuildPlayback)field("playback")).tick();
+					step=51;
+					wait=8;
+				}
+				case 51 -> {
+					var playback=(BuildPlayback)field("playback");
+					if (!playback.active() || playback.cursor()<=0 || !((Clip)field("clip")).cutaway())
+						throw new IllegalStateException("施工动画或地下透视未启用");
+					screenshot(mc,"playback");
+					playback.stop();
+					invoke("toggleCutaway");
 					invoke("ride");
 					step=38;
 					wait=10;
@@ -128,7 +141,11 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				case 40 -> {
 					if (editor.lastReply()==null) return;
 					baseline=editor.lastReply().view().info().draft();
+					if (editor.lastReply().projects().stream().noneMatch(v->v.id().equals(editor.project().id()))
+							|| editor.lastReply().presets().isEmpty()) throw new IllegalStateException("保存草稿时丢失工程或套装目录");
+					checkUpdates(editor.lastReply().view());
 					checkDraft(mc);
+					checkSelection();
 					var cam=(MapCamera)field("cam");
 					var end=baseline.points().get(1).pos();
 					int x=cam.px(end),y=cam.py(end);
@@ -195,7 +212,119 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					invoke("back");
 					if (!baseline.equals(invoke("draft")) || (boolean)field("dirty")) throw new IllegalStateException("撤销未恢复基线");
 					Zongheng.LOGGER.info("纵横客户端测试 · 调高保留模型、纵断面、两种版本对照复核及撤销通过");
+					wait=4;
+					step=52;
+				}
+				case 52 -> {
+					((ElevationChart)field("chart")).open=false;
+					invoke("calculateWindow");
+					wait=6;
+					step=53;
+				}
+				case 53 -> {
+					if (editor.lastReply()==null) return;
+					if (field("portion")==null || !baseline.equals(editor.draft())) throw new IllegalStateException("局部试算丢失全线");
+					invoke("clearWindow");
+					editor.send(AUTO);
+					step=54;
+					wait=5;
+				}
+				case 54 -> {
+					var reply=editor.lastReply();
+					if (reply==null) return;
+					if (reply.action()!=AUTO || reply.routes()==null || reply.routes().isEmpty())
+						throw new IllegalStateException("无选线结果 "+reply.message());
+					step=63;
+					wait=5;
+				}
+				case 63 -> {
+					screenshot(mc,"auto");
+					var points=new java.util.ArrayList<>(baseline.points());
+					points.set(1,new Point(points.get(0).pos().east(35000),false,true,""));
+					editor.applyDraft(new Draft("超长拒绝","default",0,points,java.util.Map.of(),java.util.Map.of()));
+					wait=12;
+					step=55;
+				}
+				case 55 -> {
+					if (editor.lastReply()==null) return;
+					if (editor.lastReply().action()!=PREVIEW || editor.lastReply().view()!=null || (boolean)field("estimating"))
+						throw new IllegalStateException("拒绝后试算未结束 "+editor.lastReply().message());
+					invoke("back");
+					if (!baseline.equals(editor.draft()) || editor.scene==null) throw new IllegalStateException("拒绝后未恢复基线");
+					Zongheng.LOGGER.info("纵横客户端测试 · 施工动画、地下透视、局部核算、智能选线与超限重试状态通过");
+					wait=4;
+					step=58;
+				}
+				case 58 -> {
+					editor.send(LIST,"0");
+					wait=4;
 					step++;
+				}
+				case 59 -> {
+					Reply reply=editor.lastReply();
+					if (reply==null) return;
+					if (reply.action()!=LIST || reply.projects().size()!=1 || reply.more()) throw new IllegalStateException("分页目录错误");
+					try (var input=getClass().getResourceAsStream("/data/zongheng/templates/直线.litematic")) {
+						editor.perform(new Request(UPLOAD,"",0,null,"回收测试",java.util.Map.of("直线.litematic",input.readAllBytes()),java.util.List.of()));
+					}
+					wait=4;
+					step++;
+				}
+				case 60,61,62 -> {
+					var reply=editor.lastReply();
+					if (reply==null) return;
+					var action=step==60?UPLOAD:step==61?SHELVE:RESTORE_PRESET;
+					var preset=reply.presets().stream().filter(p->p.mine() && p.title().equals("回收测试")).findFirst().orElseThrow();
+					if (reply.action()!=action || preset.shelved()!=(step==61) || reply.projects().size()!=1)
+						throw new IllegalStateException("预设回收或目录失效 "+reply.message());
+					wait=4;
+					if (step==62) {
+						Zongheng.LOGGER.info("纵横客户端测试 · 服务端目录分页、私有预设上传归档恢复通过");
+						step=46;
+						return;
+					}
+					editor.perform(new Request(step==60?SHELVE:RESTORE_PRESET,preset.id(),0,null,"",java.util.Map.of(),java.util.List.of()));
+					step++;
+				}
+				case 56 -> {
+					if (!(mc.currentScreen instanceof NetworkScreen screen)) throw new IllegalStateException("路网未打开");
+					if (!screen.loaded()) return;
+					if (screen.count()==0) throw new IllegalStateException("通车后路网为空");
+					step=57;
+					wait=5;
+				}
+				case 57 -> {
+					screenshot(mc,"network");
+					var screen=(NetworkScreen)mc.currentScreen;
+					pickOnMap(screen,baseline.points().get(0).pos());
+					pickOnMap(screen,baseline.points().get(1).pos());
+					step=70;
+					wait=5;
+				}
+				case 70 -> {
+					var screen=(NetworkScreen)mc.currentScreen;
+					var pending=NetworkScreen.class.getDeclaredField("searching");
+					pending.setAccessible(true);
+					if (pending.getBoolean(screen)) return;
+					var result=NetworkScreen.class.getDeclaredField("trip");
+					result.setAccessible(true);
+					var trip=(zongheng.modid.Transit.Trip)result.get(screen);
+					int expected=RouteDraft.length(baseline.points().get(0),baseline.points().get(1));
+					if (trip==null || trip.distance()!=expected || trip.transfers()!=0 || trip.steps().size()!=1 ||
+							!trip.steps().get(0).from().equals(baseline.points().get(0).pos()) ||
+							!trip.steps().get(0).to().equals(baseline.points().get(1).pos()))
+						throw new IllegalStateException("路网行程不符，预期 "+expected+" 格，收到 "+trip);
+					Zongheng.LOGGER.info("纵横客户端测试 · 实际地图选点后行程 {} 格，换乘 {} 次，通过",trip.distance(),trip.transfers());
+					wait=4;
+					step=71;
+				}
+				case 71 -> {
+					screenshot(mc,"network-trip");
+					mc.currentScreen.close();
+					if (mc.currentScreen!=editor) throw new IllegalStateException("路网未返回编辑器");
+					Zongheng.LOGGER.info("纵横客户端测试 · 通车后路网加载、线路显示和返回通过");
+					step=20;
+					wait=4;
 				}
 				case 46 -> {
 					if (workshop.tick(mc,editor)) {
@@ -257,6 +386,12 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 			case 8 -> {
 				if (view.info().stage()!=Stage.READY || !view.blocked().isEmpty())
 					throw new IllegalStateException("unexpected approval "+view.info().stage()+" "+view.plan().issues().stream().limit(2).toList());
+				if (!assigned) {
+					editor.send(TEAM,"assign 0 "+mc.player.getUuid());
+					step=64;
+					wait=4;
+					return;
+				}
 				var uuid=mc.player.getUuid();
 				fixture=server.submit(() -> {
 					var player=server.getPlayerManager().getPlayer(uuid);
@@ -270,6 +405,19 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					});
 				});
 				editor.send(START);
+			}
+			case 64 -> {
+				if (view.team()==null || view.team().contracts().size()!=1 || view.team().contracts().get(0).complete())
+					throw new IllegalStateException("分包指派异常");
+				editor.send(TEAM,"done 0");
+			}
+			case 65 -> {
+				if (!view.team().contracts().get(0).complete()) throw new IllegalStateException("分包交付异常");
+				assigned=true;
+				Zongheng.LOGGER.info("纵横客户端测试 · 工程分包、现场交付、日志通过，记录 {} 项",view.team().log().size());
+				step=8;
+				wait=4;
+				return;
 			}
 			case 9 -> {
 				if (view!=null || !reply.message().contains("缺少")) throw new IllegalStateException("start without deposits");
@@ -346,12 +494,15 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 			}
 			case 20 -> {
 				if (view.info().atp().equals("待同步")) { editor.send(GET); wait=10; return; }
-				Zongheng.LOGGER.info("纵横客户端测试 · 通车后 ATP 状态 {}",view.info().atp());
-				if (!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("advanced_teleport")) {
-					passed(mc);
+				if (!mapChecked) {
+					mapChecked=true;
+					editor.openMap();
+					step=56;
+					wait=5;
 					return;
 				}
-				if (!view.info().atp().startsWith("已同步")) throw new IllegalStateException("ATP sync failed");
+				Zongheng.LOGGER.info("纵横客户端测试 · 通车后 ATP 状态 {}",view.info().atp());
+				if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("advanced_teleport") && !view.info().atp().startsWith("已同步")) throw new IllegalStateException("ATP sync failed");
 				breakAt=view.info().draft().points().get(0).pos().south().east(5);
 				fixture=server.submit(() -> {
 					var w=server.getOverworld();
@@ -362,16 +513,51 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 			}
 			case 21 -> wait=105;
 			case 23 -> {
-				if (!view.info().atp().startsWith("待修复")) throw new IllegalStateException("break "+view.info().atp());
+				if (net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("advanced_teleport") && !view.info().atp().startsWith("待修复")) throw new IllegalStateException("break "+view.info().atp());
 				Zongheng.LOGGER.info("纵横客户端测试 · 断轨后 ATP 状态 {}",view.info().atp());
-				fixture=server.submit(() -> {
-					var w=server.getOverworld();
-					if (!w.isAir(breakAt)) throw new IllegalStateException("track occupied");
-					w.setBlockState(breakAt,original);
+				editor.send(REPAIR,"scan");
+				step=66;
+				wait=4;
+				return;
+			}
+			case 66 -> {
+				var quote=view.team().repair();
+				if (quote==null || quote.cells().size()!=1 || !quote.cells().get(0).pos().equals(breakAt) ||
+						quote.cost().values().stream().mapToInt(Integer::intValue).sum()!=1)
+					throw new IllegalStateException("错误的维修单 "+quote);
+				editor.repairProjection(quote.cells());
+				if (!editor.projection) throw new IllegalStateException("维修投影未开启");
+				var uuid=mc.player.getUuid();
+				fixture=server.submit(()->{
+					var player=server.getPlayerManager().getPlayer(uuid);
+					if (!player.getInventory().insertStack(new ItemStack(original.getBlock().asItem())))
+						throw new IllegalStateException("无法提供测试物资");
 				});
+			}
+			case 67 -> editor.send(REPAIR,"give "+view.team().repair().token());
+			case 68 -> {
+				var quote=view.team().repair();
+				if (!quote.cost().entrySet().stream().allMatch(entry->entry.getValue().equals(view.team().stock().get(entry.getKey()))))
+					throw new IllegalStateException("维修物资未入库");
+				editor.send(REPAIR,"fix "+quote.token());
+			}
+			case 69 -> {
+				if (view.team().repair()!=null || view.team().stock().values().stream().anyMatch(n->n!=0))
+					throw new IllegalStateException("维修后仓库或订单残留");
+				fixture=server.submit(()->{
+					if (!server.getOverworld().getBlockState(breakAt).isOf(original.getBlock()))
+						throw new IllegalStateException("损坏轨道未修复");
+				});
+				Zongheng.LOGGER.info("纵横客户端测试 · 实际断轨后出单、维修投影、交料入库、补建消费通过");
 				wait=105;
+				step=24;
+				return;
 			}
 			case 25 -> {
+				if (!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("advanced_teleport")) {
+					passed(mc);
+					return;
+				}
 				if (!view.info().atp().startsWith("已同步")) throw new IllegalStateException("repair "+view.info().atp());
 				Zongheng.LOGGER.info("纵横客户端测试 · 恢复后 ATP 状态 {}",view.info().atp());
 				editor.send(RETIRE);
@@ -422,6 +608,42 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		draft.delete();
 		if (!draft.presetAt(0).equals("test") || draft.choices.containsKey("@segment.1")) throw new IllegalStateException("分段删点");
 		Zongheng.LOGGER.info("纵横客户端测试 · 批量移动边界、撤销重做、分段套装插删通过");
+	}
+
+	private void checkUpdates(View base) {
+		View otherSurvey=new View(base.info(),null,base.before(),base.previous(),base.need(),base.given(),base.mine(),
+			null,null,null,null,base.added(),base.released(),java.util.List.of(),base.beforeVersion(),base.beforeStops(),
+			base.beforeFilters(),base.survey()+1,base.team());
+		if (ViewUpdates.materials(base,otherSurvey)!=null || ViewUpdates.materials(base,base)==null)
+			throw new IllegalStateException("交料回包错误沿用旧勘察");
+	}
+
+	private void checkSelection() throws Exception {
+		var route=new RouteDraft();
+		route.reset(baseline);
+		route.select(0,true);
+		route.choosePreset("variant",true);
+		var before=route.snapshot();
+		var copy=route.copy();
+		var end=before.points().get(1).pos();
+		try {
+			route.paste(copy,end,p->p.equals(end));
+			throw new IllegalStateException("粘贴未拒绝无效位置");
+		} catch (IllegalArgumentException expected) {
+			if (!before.equals(route.snapshot())) throw new IllegalStateException("粘贴失败污染草稿");
+		}
+		route.paste(copy,end,p->true);
+		if (route.points.size()!=3 || !"variant".equals(route.presetAt(1)) || !route.window().points().get(0).pos().equals(end))
+			throw new IllegalStateException("粘贴未衔接末点或丢失套装");
+		var cam=(MapCamera)field("cam");
+		var canvas=(RouteCanvas)field("canvas");
+		canvas.selectBox(-100000,-100000,100000,100000,false);
+		var actual=(RouteDraft)field("edit");
+		if (actual.size()!=2) throw new IllegalStateException("框选不完整");
+		actual.select(1,false);
+		var snap=canvas.snapToRoute(editor.lastReply().view(),cam.px(end),cam.py(end),false);
+		if (!end.equals(snap)) throw new IllegalStateException("中心线吸附失败");
+		Zongheng.LOGGER.info("纵横客户端测试 · 框选、复制粘贴、越界保护、套装和实际中心线吸附通过");
 	}
 
 	private void checkPicks(View view) throws ReflectiveOperationException {
@@ -477,13 +699,23 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		m.invoke(editor,java.util.Arrays.stream(type.getEnumConstants()).filter(e->name.equals(e.toString())).findFirst().orElseThrow());
 	}
 
+	private void pickOnMap(NetworkScreen screen, BlockPos pos) throws ReflectiveOperationException {
+		var projectX=NetworkScreen.class.getDeclaredMethod("x",int.class);
+		var projectZ=NetworkScreen.class.getDeclaredMethod("y",int.class);
+		projectX.setAccessible(true);
+		projectZ.setAccessible(true);
+		int x=(int)projectX.invoke(screen,pos.getX()), y=(int)projectZ.invoke(screen,pos.getZ());
+		if (!screen.mouseClicked(x,y,0)) throw new IllegalStateException("地图端点不可选 "+pos.toShortString());
+		screen.mouseReleased(x,y,0);
+	}
+
 	private void click(int x,int y) {
 		editor.mouseClicked(x,y,0);
 		editor.mouseReleased(x,y,0);
 	}
 
 	private void screenshot(MinecraftClient mc,String name) throws IOException {
-		if (mc.currentScreen!=editor && !(mc.currentScreen instanceof RidePreview)) throw new IllegalStateException("editor lost focus");
+		if (mc.currentScreen!=editor && !(mc.currentScreen instanceof RidePreview) && !(mc.currentScreen instanceof NetworkScreen)) throw new IllegalStateException("editor lost focus");
 		var path=mc.runDirectory.toPath().resolve("screenshots");
 		Files.createDirectories(path);
 		try (var image=ScreenshotRecorder.takeScreenshot(mc.getFramebuffer())) {

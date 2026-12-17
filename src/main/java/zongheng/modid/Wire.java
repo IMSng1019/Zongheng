@@ -19,7 +19,7 @@ import java.util.function.Consumer;
 import java.util.zip.*;
 
 public final class Wire {
-	public static final Identifier ID = Zongheng.id("works_v3");
+	public static final Identifier ID = Zongheng.id("works_v4");
 	private static final int CHUNK = 30000;
 	private static final Map<String,BlockState> STATES = new ConcurrentHashMap<>();
 	private static final Map<BlockState,String> ENCODED = new ConcurrentHashMap<>();

@@ -10,11 +10,21 @@ import static zongheng.modid.client.ToolScreen.*;
 final class ProjectBrowser {
 	private final Editor screen;
 	private List<Summary> archives;
-	private int archivePage;
+	private int archivePage, livePage;
+	private boolean liveMore, archiveMore;
 
 	ProjectBrowser(Editor screen) { this.screen=screen; }
 
+	boolean live() { return archives==null; }
+	void exitArchive() { archives=null; }
+	int livePage() { return livePage; }
+	void livePage(String number,boolean more) {
+		livePage=number.isEmpty()?0:Integer.parseInt(number);
+		liveMore=more;
+	}
+
 	void receive(Reply reply,int page) {
+		archiveMore=reply.more();
 		archives=Objects.requireNonNullElse(reply.projects(),List.of());
 		archivePage=page;
 		screen.scroll=0;
@@ -26,14 +36,14 @@ final class ProjectBrowser {
 		if (archives!=null) {
 			screen.pair("返回当前工程",()->{ archives=null; screen.scroll=0; screen.refresh(); },"归档 · 第 "+(archivePage+1)+" 页",()->archives(archivePage));
 			screen.pair("上一页",()->archives(Math.max(0,archivePage-1)),"下一页",()->{
-				if (archives.size()>=20) archives(archivePage+1);
+				if (archiveMore) archives(archivePage+1);
 				else screen.toast("已是最后一页");
 			});
 			if (archives.isEmpty()) screen.label("本页没有可见归档",MUTED);
 			projectRows(project,archives);
 			return;
 		}
-		screen.row("查询已归档工程",()->archives(0));
+		screen.pair("全服路网",screen::openMap,"工程归档",()->archives(0));
 		var copies=backups.available();
 		if (!copies.isEmpty()) {
 			screen.label("本地恢复 · "+copies.size()+" 份",GOLD);
@@ -48,9 +58,13 @@ final class ProjectBrowser {
 			}
 		}
 		if (catalog==null || catalog.projects()==null) return;
-		screen.label("可见工程 "+catalog.projects().size(),TEAL);
-		int first=screen.pageOf("工程",catalog.projects().size(),10);
-		projectRows(project,catalog.projects().subList(first,Math.min(first+10,catalog.projects().size())));
+		screen.label("可见工程 · 第 "+(livePage+1)+" 页",TEAL);
+		if (livePage>0 || liveMore) screen.pair("上一页",()->screen.send(LIST,Integer.toString(Math.max(0,livePage-1))),
+			"下一页",()->{
+				if (liveMore) screen.send(LIST,Integer.toString(livePage+1));
+				else screen.toast("已是最后一页");
+			});
+		projectRows(project,catalog.projects().subList(0,Math.min(20,catalog.projects().size())));
 	}
 
 	private void archives(int page) {
@@ -61,8 +75,7 @@ final class ProjectBrowser {
 		for (var info:projects) {
 			screen.label(ProjectPanel.stage(info.stage())+" · "+info.owner(),info.mine()?GOLD:MUTED);
 			screen.row(info.draft().title()+" v"+info.version(),project!=null && info.id().equals(project.id()) && info.version()==project.version(),() -> {
-				if (!screen.dimension.equals(info.dimension())) { screen.toast("请前往 "+info.dimension()); return; }
-				screen.leaveDraft(() -> screen.perform(new Request(GET,info.id(),info.version(),null,"",Map.of(),List.of())));
+				screen.open(info);
 			});
 		}
 	}

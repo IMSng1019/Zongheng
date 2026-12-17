@@ -24,13 +24,18 @@ final class LibraryService {
 	List<Preset> visible(UUID user,boolean op) {
 		List<Preset> presets=new ArrayList<>();
 		presets.add(new Preset("default","纵横原版","服主",1,true,false,false));
-		for (var p:all.values()) if (mayRead(p,user,op)) presets.add(p.info(user));
+		var reviewed=new HashSet<String>();
+		if (op) for (var project:store.data.projects.values()) {
+			if (project.reviewed()) reviewed.addAll(project.draft.presets());
+		}
+		for (var p:all.values()) if (p.owner.equals(user) || !p.shelved &&
+			(p.published || op && (p.pending || reviewed.contains(p.id)))) presets.add(p.info(user));
 		return presets;
 	}
 
 	private boolean mayRead(Store.Library p,UUID user,boolean op) {
-		return p.published || p.owner.equals(user) || op && (p.pending || store.data.projects.values().stream()
-			.anyMatch(project->project.reviewed() && project.draft.presets().contains(p.id)));
+		return p.owner.equals(user) || !p.shelved && (p.published || op && (p.pending || store.data.projects.values().stream()
+			.anyMatch(project->project.reviewed() && project.draft.presets().contains(p.id))));
 	}
 
 	Store.Upload get(String id,UUID user,boolean op) {
@@ -52,7 +57,7 @@ final class LibraryService {
 	List<Template> use(String id, UUID owner) {
 		if ("default".equals(id)) return Templates.defaults();
 		var p=all.get(id);
-		ensure(p!=null && (p.published || p.owner.equals(owner)),"仅可使用自己的私有预设或已公开版本");
+		ensure(p!=null && !p.shelved && (p.published || p.owner.equals(owner)),"仅可使用自己的私有预设或已公开版本");
 		if (!cache.containsKey(id)) {
 			var u=get(id,owner,false);
 			cache(id,Templates.read(u.files(),u.edits()));
@@ -85,7 +90,7 @@ final class LibraryService {
 		p.owner=player.getUuid();
 		int count=0;
 		for (var v:all.values()) if (v.owner.equals(p.owner)) {
-			count++;
+			if (!v.shelved) count++;
 			if (v.title.equals(p.title)) p.version=Math.max(p.version,v.version);
 		}
 		ensure(count<config.maxPresets,"个人预设版本数已达上限");
@@ -96,9 +101,25 @@ final class LibraryService {
 		store.save();
 	}
 
+	void shelve(String id,UUID user,boolean archive) {
+		var p=all.get(id);
+		ensure(p!=null && p.owner.equals(user) && !p.pending && !p.published,"只能管理自己的未发布、未送审预设");
+		ensure(p.shelved!=archive,"版本状态已变更，请刷新");
+		if (archive) {
+			for (var project:store.data.projects.values()) {
+				ensure(!project.draft.presets().contains(id) && (project.operating==null ||
+					!project.operating.draft.presets().contains(id)),"当前工程仍在引用此版本");
+			}
+			cache.remove(id);
+		} else ensure(all.values().stream().filter(v->v.owner.equals(user) && !v.shelved).count()<config.maxPresets,
+			"个人预设版本数已达上限");
+		p.shelved=archive;
+		store.save();
+	}
+
 	void publish(Request r,UUID user,boolean op) {
 		var p=all.get(r.id());
-		ensure(p!=null && !p.published,"预设不存在或已公开");
+		ensure(p!=null && !p.shelved && !p.published,"预设不存在或已公开");
 		if (r.action()==Action.PUBLISH) {
 			ensure(user.equals(p.owner),"仅作者可申请");
 			p.pending=true;

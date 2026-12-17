@@ -29,7 +29,7 @@ final class RouteDraft {
 		redo.clear();
 	}
 
-	private void load(Draft d) {
+	void load(Draft d) {
 		route=d.title();
 		preset=d.preset();
 		gauge=d.width();
@@ -146,6 +146,93 @@ final class RouteDraft {
 		preset=base;
 		choices.clear();
 		choices.putAll(next);
+	}
+
+	record Copy(int width,List<Point> points,List<String> presets,Map<Long,String> names) {}
+
+	// Keep station flags, bend direction and the effective preset of every copied leg.
+	// Auto-detected junctions are stored against a column along the selected route.
+	Copy copy() {
+		if (leg()<0) throw new IllegalArgumentException("请先选择路段或一组连续的控制点");
+		if (group.size()>1 && group.last()-group.first()+1!=group.size())
+			throw new IllegalArgumentException("请只选择相邻的控制点");
+		int first=group.size()>1 ? group.first() : leg();
+		int last=group.size()>1 ? group.last() : first+1;
+		List<String> presets=new ArrayList<>();
+		var junctions=new HashMap<Long,String>();
+		for (int i=first;i<last;i++) {
+			presets.add(presetAt(i));
+			Point a=points.get(i), b=points.get(i+1);
+			for (var named:names.entrySet()) {
+				var p=BlockPos.fromLong(named.getKey());
+				if (along(p,a,b)) junctions.put(named.getKey(),named.getValue());
+			}
+		}
+		return new Copy(gauge,List.copyOf(points.subList(first,last+1)),List.copyOf(presets),Map.copyOf(junctions));
+	}
+
+	private static boolean along(BlockPos p, Point start, Point end) {
+		var a=start.pos();
+		var b=end.pos();
+		if (p.getX()<Math.min(a.getX(),b.getX()) || p.getX()>Math.max(a.getX(),b.getX()) ||
+				p.getZ()<Math.min(a.getZ(),b.getZ()) || p.getZ()>Math.max(a.getZ(),b.getZ()) ||
+				p.getY()<Math.min(a.getY(),b.getY()) || p.getY()>Math.max(a.getY(),b.getY())) return false;
+		return start.xFirst() ? p.getZ()==a.getZ() || p.getX()==b.getX() : p.getX()==a.getX() || p.getZ()==b.getZ();
+	}
+
+	Draft window() {
+		var slice=copy();
+		var options=new HashMap<>(choices);
+		options.keySet().removeIf(key->key.startsWith(SEGMENT));
+		for (int i=0;i<slice.presets().size();i++) {
+			var version=slice.presets().get(i);
+			if (!version.equals(preset)) options.put(SEGMENT+i,version);
+		}
+		return new Draft(route,preset,gauge,slice.points(),Map.copyOf(options),slice.names());
+	}
+
+	/** Append as one undoable operation. Validate joins, coordinates and limits before publishing. */
+	void paste(Copy copy, BlockPos origin, Predicate<BlockPos> valid) {
+		if (copy==null) throw new IllegalArgumentException("请先复制路段");
+		if (gauge!=copy.width()) throw new IllegalArgumentException("目标工程的道路类型或宽度与所复制路段不符");
+		var delta=origin.subtract(copy.points().get(0).pos());
+		var result=new ArrayList<>(points);
+		var versions=new HashMap<>(choices);
+		var labels=new HashMap<>(names);
+		Point end=points.isEmpty()?null:points.get(points.size()-1);
+		boolean join=end!=null && end.pos().equals(origin);
+		if (join) result.remove(result.size()-1);
+		int first=result.size();
+		if (first+copy.points().size()>256) throw new IllegalArgumentException("粘贴后控制点超过 256 个");
+		for (var source:copy.points()) {
+			var pos=source.pos().add(delta);
+			if (!valid.test(pos)) throw new IllegalArgumentException("粘贴超出世界边界或高度范围");
+			boolean station=source.station();
+			String junction=source.junction();
+			if (join && first==result.size()) {
+				if (!junction.isEmpty() && !end.junction().isEmpty() && !junction.equals(end.junction()))
+					throw new IllegalArgumentException("衔接点路口名称冲突");
+				if (junction.isEmpty()) junction=end.junction();
+				station|=end.station();
+				if (station && !junction.isEmpty()) throw new IllegalArgumentException("车站和路口不能重叠");
+			}
+			result.add(new Point(pos,station,source.xFirst(),junction));
+		}
+		copy.names().forEach((key,name)->{
+			BlockPos pos=BlockPos.fromLong(key).add(delta);
+			if (!valid.test(pos)) throw new IllegalArgumentException("路口超出世界边界或高度范围");
+			var existing=labels.putIfAbsent(pos.asLong(),name);
+			if (existing!=null && !existing.equals(name)) throw new IllegalArgumentException("粘贴位置存在同址异名路口");
+		});
+		if (labels.size()>256) throw new IllegalArgumentException("粘贴后路口名过多");
+		for (int i=0;i<copy.presets().size();i++) {
+			String id=copy.presets().get(i);
+			if (!id.equals(preset)) versions.put(SEGMENT+(first+i),id);
+		}
+		Draft next=new Draft(route,preset,gauge,result,versions,labels);
+		next.presets();
+		load(next);
+		for (int i=first;i<points.size();i++) group.add(i);
 	}
 
 	void clearLegs() {

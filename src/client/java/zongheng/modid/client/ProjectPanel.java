@@ -65,9 +65,10 @@ final class ProjectPanel {
 			screen.paragraph("ATP · "+project.atp(),MUTED);
 			if (!project.note().isBlank()) screen.paragraph(project.note(),GOLD);
 		}
-		if (view!=null && project!=null && project.stage()==Stage.OPEN && !dirty && compare==Compare.CURRENT &&
-				(project.mine() || op)) {
-			screen.pair("运营巡检",()->screen.send(AUDIT),"定位故障",()->screen.tab(Tab.CHECKS));
+		boolean supervisor=view!=null && view.team()!=null && view.team().supervisor();
+		if (view!=null && project!=null && project.operatingVersion()>0 && !dirty && compare==Compare.CURRENT &&
+				(project.mine() || op || supervisor)) {
+			screen.pair("巡检 v"+project.operatingVersion(),()->screen.send(AUDIT),"定位故障",()->screen.tab(Tab.CHECKS));
 		}
 		if (view!=null && !configurations.isEmpty()) {
 			screen.label("设备配置变更 "+configurations.size(),GOLD);
@@ -116,6 +117,10 @@ final class ProjectPanel {
 			return;
 		}
 		if (owner && s==Stage.WAITING) screen.row("确认改线版本",true,() -> screen.confirm(screen.target()+" · 接受路线及材料变化？",() -> screen.send(ACCEPT)));
+		if (supervisor && !owner && !op) {
+			if (s==Stage.READY || s==Stage.PAUSED) screen.row("复核清障与用料",() -> screen.send(CHECK));
+			if (s==Stage.BUILDING || s==Stage.BUILT) screen.row("暂停施工",() -> screen.send(PAUSE));
+		}
 		if (owner || op) {
 			if (s==Stage.READY || s==Stage.PAUSED) {
 				screen.row("复核清障与用料",() -> screen.send(CHECK));
@@ -126,7 +131,10 @@ final class ProjectPanel {
 			}
 			if (s==Stage.BUILDING || s==Stage.BUILT) screen.row("暂停施工",() -> screen.send(PAUSE));
 			if (s==Stage.LOADED) screen.row("试车验收",() -> screen.confirm("已实测通行与回牌，确认通车？",() -> screen.send(VERIFY)));
-			if (s==Stage.OPEN || s==Stage.LOADED) screen.row("停用道路",() -> screen.confirm("撤下线路及自有 ATP 记录？",() -> screen.send(RETIRE)));
+			if (s==Stage.LOADED && project.operatingVersion()>0) {
+				screen.row("放弃改线 · 恢复 v"+project.operatingVersion(),()->screen.confirm(
+					"放弃新版并继续运营 v"+project.operatingVersion()+"？已放方块保留",()->screen.send(RETIRE)));
+			} else if (s==Stage.OPEN || s==Stage.LOADED) screen.row("停用道路",() -> screen.confirm("撤下线路及自有 ATP 记录？",() -> screen.send(RETIRE)));
 			if (EnumSet.of(Stage.DRAFT,Stage.READY,Stage.REVIEW,Stage.RETURNED,Stage.WAITING,Stage.PAUSED,Stage.BUILDING).contains(s))
 				screen.row("取消工程",() -> screen.confirm("终止工程并退回未用物资？",() -> screen.send(CANCEL)));
 		}

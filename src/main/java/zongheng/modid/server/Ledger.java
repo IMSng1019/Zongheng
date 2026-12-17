@@ -30,6 +30,31 @@ final class Ledger {
 		return result;
 	}
 
+	Map<String,Integer> stock() {
+		var result=new TreeMap<>(stock);
+		result.values().removeIf(n->n<=0);
+		return result;
+	}
+
+	int available(String item) { return stock.getOrDefault(item,0); }
+
+	Map<String,Integer> net(UUID player) {
+		Map<String,Integer> result=new TreeMap<>();
+		for (var d:deposits) if ((player==null || d.player.equals(player)) && d.count>d.refunded)
+			result.merge(d.item,d.count-d.refunded,Integer::sum);
+		return result;
+	}
+
+	Map<UUID,int[]> contributions() {
+		var result=new HashMap<UUID,int[]>();
+		for (var d:deposits) {
+			var pair=result.computeIfAbsent(d.player,k->new int[2]);
+			pair[0]+=d.count-d.refunded;
+			pair[1]+=d.spent;
+		}
+		return result;
+	}
+
 	int missing(String item,int total) {
 		return Math.max(0,total-stock.getOrDefault(item,0)-used.getOrDefault(item,0));
 	}
@@ -60,8 +85,11 @@ final class Ledger {
 		});
 	}
 
-	void settle(Map<UUID,Map<String,Integer>> refunds) {
+	void settle(Map<UUID,Map<String,Integer>> refunds) { withdraw(null,refunds); }
+
+	void withdraw(UUID member,Map<UUID,Map<String,Integer>> refunds) {
 		for (var d:deposits) {
+			if (member!=null && !member.equals(d.player)) continue;
 			int left=d.count-d.spent-d.refunded;
 			if (left>0) {
 				refunds.computeIfAbsent(d.player,k->new TreeMap<>()).merge(d.item,left,Integer::sum);

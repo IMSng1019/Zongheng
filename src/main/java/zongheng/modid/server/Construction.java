@@ -2,6 +2,7 @@ package zongheng.modid.server;
 
 import net.minecraft.block.*;
 import net.minecraft.block.entity.HopperBlockEntity;
+import net.minecraft.block.enums.RailShape;
 import net.minecraft.item.*;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -41,7 +42,6 @@ public final class Construction {
 	public static boolean stable(Cell c,BlockState actual) {
 		if (Site.matches(c,actual)) return true;
 		if (c.state().getBlock()!=actual.getBlock()) return false;
-		if (actual.isOf(Blocks.RAIL) && c.source().contains("路口")) return true;
 		for (var prop:actual.getProperties()) {
 			if (prop==Properties.POWERED || prop==Properties.POWER || prop==Properties.LIT || prop==Properties.ENABLED ||
 					prop==Properties.OPEN || prop==Properties.TRIGGERED || prop==Properties.LOCKED || prop==Properties.EXTENDED) continue;
@@ -50,17 +50,66 @@ public final class Construction {
 		return true;
 	}
 
+	// The eight tees on a known machine can connect the ring laterally or
+	// curve out to the approach. Its four corners can rest on either flat
+	// axis after a pulse. The controller seats their curves before entry.
+	public static boolean stable(Plan plan,Cell c,BlockState actual) {
+		if (stable(c,actual)) return true;
+		if (!actual.isOf(Blocks.RAIL) || !c.state().isOf(Blocks.RAIL)
+				|| !actual.get(Properties.WATERLOGGED).equals(c.state().get(Properties.WATERLOGGED))) return false;
+		var shape=actual.get(Properties.RAIL_SHAPE);
+		for (BlockPos center:plan.junctions()) {
+			var d=c.pos().subtract(center);
+			int x=d.getX(),z=d.getZ();
+			if (d.getY()!=0 || Math.min(Math.abs(x),Math.abs(z))<1 ||
+					Math.max(Math.abs(x),Math.abs(z))!=2 || !JunctionControl.standard(plan,center)) continue;
+			if (Math.abs(x)==2 && Math.abs(z)==2)
+				return shape==RailShape.NORTH_SOUTH || shape==RailShape.EAST_WEST;
+			if (Math.abs(x)==2) return shape==RailShape.NORTH_SOUTH || (x<0
+				? shape==RailShape.NORTH_WEST || shape==RailShape.SOUTH_WEST
+				: shape==RailShape.NORTH_EAST || shape==RailShape.SOUTH_EAST);
+			return shape==RailShape.EAST_WEST || (z<0
+				? shape==RailShape.NORTH_EAST || shape==RailShape.NORTH_WEST
+				: shape==RailShape.SOUTH_EAST || shape==RailShape.SOUTH_WEST);
+		}
+		return false;
+	}
+
+	static void inherit(Project p,Project prior) {
+		for (Filter f:p.plan.filters()) {
+			long key=f.pos().asLong();
+			if (f.label().equals(prior.filled.get(key)) || p.operating!=null &&
+					f.label().equals(p.operating.filled.get(key))) p.filled.put(key,f.label());
+		}
+	}
+
+	// Only the same project may reuse a device in a valid dynamic state.
+	// Both versions must agree on the exact intended block, including facing.
+	static boolean reusable(ServerWorld world,Project p,Cell c,BlockState actual) {
+		if (Site.matches(c,actual)) return true;
+		var live=p.operating;
+		if (live==null || live.stage!=Stage.OPEN || !live.id.equals(p.id) || !live.dimension.equals(p.dimension)) return false;
+		var old=live.index().get(c.pos().asLong());
+		return old!=null && old.state()==c.state() && !live.removed.contains(c.pos().asLong()) &&
+			intact(world,live,old,actual) && intact(world,p,c,actual);
+	}
+
 	// A running machine can move its reference block one cell forward.
 	// Accept the displaced block only with the matching approved piston behind it.
 	static boolean intact(ServerWorld world,Project p,Cell c,BlockState actual) {
-		if (stable(c,actual)) return true;
+		if (stable(p.plan,c,actual)) return true;
 		// A one-tick pulse can leave the cargo ahead of a retracted sticky
 		// piston. Restrict these allowances to a verified machine's interior.
 		if (p.plan.filters().size()>=12 && p.plan.junctions().stream().anyMatch(a->
 				Math.abs(a.getX()-c.pos().getX())<=12 && Math.abs(a.getZ()-c.pos().getZ())<=12 &&
-				a.getY()>c.pos().getY() && a.getY()-c.pos().getY()<=6)) {
-			if (actual.isOf(c.state().getBlock()) && (actual.isOf(Blocks.REDSTONE_WIRE) ||
-					actual.getBlock() instanceof AbstractRailBlock)) return true;
+				a.getY()>c.pos().getY() && a.getY()-c.pos().getY()<=6 && JunctionControl.standard(p.plan,a))) {
+			if (actual.isOf(Blocks.REDSTONE_WIRE) && c.state().isOf(Blocks.REDSTONE_WIRE)) return true;
+			// Parallel powered and activator rails in the enclosed logic below
+			// the deck transmit pulses. Neighbour updates can change their flat
+			// axis. No service track or ordinary rail receives this allowance.
+			if (actual.isOf(c.state().getBlock()) && (actual.isOf(Blocks.POWERED_RAIL) || actual.isOf(Blocks.ACTIVATOR_RAIL))
+					&& TrackSafety.uphill(actual)==null && TrackSafety.uphill(c.state())==null
+					&& actual.get(Properties.WATERLOGGED).equals(c.state().get(Properties.WATERLOGGED))) return true;
 			if (actual.isAir() && !c.state().isAir()) {
 				for (var dir:net.minecraft.util.math.Direction.Type.HORIZONTAL) {
 					var base=c.pos().offset(dir.getOpposite());
@@ -131,6 +180,24 @@ public final class Construction {
 
 	/** Reconcile an interrupted batch against the loaded world, before accepting any cancellation. */
 	boolean reconcile(Project p,ServerWorld world,int budget) {
+		if (p.filling!=null) {
+			Filter f=p.filling;
+			if (!Site.loaded(world,f.pos())) {
+				Site.request(world,f.pos());
+				return false;
+			}
+			if (!(world.getBlockEntity(f.pos()) instanceof HopperBlockEntity hopper) ||
+					!hopper.isEmpty() && (!working(hopper,f.label()) || !hopper.getStack(1).isOf(Items.NAME_TAG))) {
+				p.note="待确认装填与槽位不符，保留物品，请核对识别漏斗 "+f.pos().toShortString();
+				p.recover=false;
+				return false;
+			}
+			// Empty means the prepared operation did not reach this world
+			// save. Release the reservation, letting START retry or CANCEL refund.
+			if (!hopper.isEmpty()) confirmKit(p,f);
+			p.filling=null;
+			store.save();
+		}
 		for (var it=p.prepared.iterator();it.hasNext();) {
 			if (budget--<=0) return false;
 			var c=p.index().get(it.next());
@@ -147,6 +214,12 @@ public final class Construction {
 			it.remove();
 		}
 		return true;
+	}
+
+	private static void confirmKit(Project p,Filter f) {
+		if (f.label().equals(p.filled.get(f.pos().asLong()))) return;
+		p.ledger.spend(Site.KIT);
+		p.filled.put(f.pos().asLong(),f.label());
 	}
 
 	void tick(Project p,ServerPlayerEntity player) {
@@ -178,7 +251,7 @@ public final class Construction {
 				var c=cells.get(i);
 				access(w,player,p,c.pos());
 				var old=w.getBlockState(c.pos());
-				if (Site.matches(c,old)) continue;
+				if (reusable(w,p,c,old)) continue;
 				if (p.pending.contains(c.pos().asLong()) || !Site.replaceable(c,old)) throw new IllegalStateException("现场变化，手动复核 "+c.pos().toShortString());
 				if (!c.state().isAir()) {
 					batch.add(c);
@@ -224,6 +297,12 @@ public final class Construction {
 				access(w,player,p,c.pos());
 				if (!intact(w,p,c,w.getBlockState(c.pos()))) throw new IllegalStateException("结构已改变 "+c.pos().toShortString()+
 					" · "+c.state()+" → "+w.getBlockState(c.pos()));
+				// Do not pulse a reused live machine during commissioning.
+				if (p.operating!=null && (Material.machine(c.state()) || c.state().isOf(Blocks.REDSTONE_BLOCK))
+						&& p.keep.contains(c.pos().asLong())) {
+					var prior=p.operating.index().get(c.pos().asLong());
+					if (prior!=null && prior.state()==c.state()) continue;
+				}
 				if (Material.machine(c.state()) || c.state().isOf(Blocks.REDSTONE_BLOCK)) w.updateNeighbors(c.pos(),c.state().getBlock());
 				// FORCE_STATE preserves rail shapes while supports and switches are incomplete.
 				// Re-evaluate traction after the last component is in place. Do not pulse a machine.
@@ -250,11 +329,14 @@ public final class Construction {
 				continue;
 			}
 			if (!hopper.isEmpty()) throw new IllegalStateException("漏斗内有物品，未覆盖 "+f.pos().toShortString());
-			p.ledger.spend(Site.KIT);
-			p.filled.put(f.pos().asLong(),f.label());
+			p.ledger.require(Site.KIT);
+			p.filling=f;
 			store.save();
 			kit(hopper,f.label());
 			w.updateComparators(f.pos(),Blocks.HOPPER);
+			confirmKit(p,f);
+			p.filling=null;
+			store.save();
 			p.delay=60;
 			return;
 		}

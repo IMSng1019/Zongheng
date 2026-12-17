@@ -19,7 +19,7 @@ final class Editor extends ToolScreen {
 		Tab(String label) { this.label = label; }
 	}
 
-	private enum Drag { IDLE, HEIGHT, POINT, PAN, ROTATE }
+	private enum Drag { IDLE, HEIGHT, POINT, PAN, ROTATE, BOX }
 	final String dimension;
 	private final MapCamera cam = new MapCamera();
 	private final Map<String,List<Template>> sets = new LinkedHashMap<>(4,.75f,true);
@@ -56,6 +56,8 @@ final class Editor extends ToolScreen {
 	private boolean op;
 	private int countdown;
 	private int refreshIn=100;
+	private boolean listingDue;
+	private int pagedSelection=-1;
 	private Request pending;
 	private Request queued;
 	private long since;
@@ -67,6 +69,18 @@ final class Editor extends ToolScreen {
 	private List<Long> obstacles = List.of(), unexplored = List.of();
 	private final ProjectPanel panel=new ProjectPanel(this);
 	private final ProjectBrowser browser=new ProjectBrowser(this);
+	private final AutoPanel auto=new AutoPanel(this);
+	private final TeamPanel team=new TeamPanel(this);
+	private final BuildPlayback playback=new BuildPlayback();
+	private RouteDraft.Copy clipboard;
+	private boolean snapEnabled, boxTool, extendBox, localMode;
+	private double boxX, boxY;
+	private BlockPos snapped;
+	private Line reference;
+	private View dragView, portion;
+	private Blueprint portionScene, repairScene;
+	private long portionSequence=-1;
+	private String previewError="";
 	private final Map<String,Integer> pages=new HashMap<>();
 	private Map<BlockPos,String> junctions = Map.of();
 	Blueprint scene;
@@ -82,12 +96,15 @@ final class Editor extends ToolScreen {
 	}
 
 	void refresh() {
-		if (pending == null) send(LIST);
+		if (pending == null) send(LIST,Integer.toString(browser.livePage()));
+		else if (pending.action()!=LIST || !pending.id().isEmpty() && tab==Tab.LISTING) listingDue=true;
 	}
 
 	void tab(Tab next) {
 		tab = next;
 		scroll = 0;
+		if (next==Tab.LISTING && browser.live()) refresh();
+		if (next!=Tab.ROUTE) boxTool=false;
 	}
 
 	void perform(Request r) {
@@ -103,13 +120,15 @@ final class Editor extends ToolScreen {
 			return;
 		}
 		pending = r;
+		if (r.action()==PREVIEW) { estimating=true; previewError=""; }
 		requestRevision=revision;
 		since = System.currentTimeMillis();
 		try {
 			ZonghengClient.send(r);
-			if (r.draft()!=null) countdown=0;
+			if (r.draft()!=null && r.action()!=AUTO) countdown=0;
 		} catch (RuntimeException e) {
 			pending = null;
+			if (r.action()==PREVIEW) previewFailed("发送失败");
 			toast("发送失败 · " + e.getMessage());
 		}
 	}
@@ -130,15 +149,20 @@ final class Editor extends ToolScreen {
 			return;
 		}
 		if (action==PREVIEW && !mayReplan()) action=CHECK;
+		if (action==PREVIEW && pending==null) clearWindow();
 		Draft data = switch (action) {
-			case PREVIEW, SAVE, SUBMIT, AMEND -> draft();
+			case PREVIEW, SAVE, SUBMIT, AMEND, AUTO -> draft();
 			default -> null;
 		};
 		if (data!=null && data.points().stream().anyMatch(p->!valid(p.pos()))) {
+			if (action==PREVIEW) previewFailed("控制点越界");
 			toast("控制点越过世界边界或高度限制，请修改后重试");
 			return;
 		}
-		perform(new Request(action, project == null ? "" : project.id(), project == null ? 0 : project.version(),
+		// A progress poll may append the selected project outside the requested page.
+		// Always request an unpinned page while browsing, including the short last page.
+		boolean unbound=project==null || action==LIST && tab!=Tab.WORK;
+		perform(new Request(action, unbound ? "" : project.id(), unbound ? 0 : project.version(),
 			data, text, Map.of(), List.of()));
 	}
 
@@ -177,8 +201,16 @@ final class Editor extends ToolScreen {
 		uploading=null;
 	}
 
+	private void previewFailed(String reason) {
+		estimating=false;
+		previewError=reason.isBlank()?"未取得预览":reason;
+		portion=null;
+		portionScene=null;
+	}
+
 	void expire() {
-		if (pending!=null && System.currentTimeMillis()-since>90000) {
+		if (pending!=null && System.currentTimeMillis()-since>(pending.action()==AUTO ? 240000 : 90000)) {
+			if (pending.action()==PREVIEW && requestRevision==revision) previewFailed("预览超时");
 			pending=null;
 			queued=null;
 			restoring=null;
@@ -189,6 +221,7 @@ final class Editor extends ToolScreen {
 
 	@Override
 	public void tick() {
+		playback.tick();
 		if (backupIn==1 && drag==Drag.IDLE) flush();
 		else if (backupIn>1) backupIn--;
 		expire();
@@ -200,8 +233,13 @@ final class Editor extends ToolScreen {
 			else toast("草稿已变更，请重新确认操作");
 			return;
 		}
-		if (countdown==-1 && !dirty) { countdown=0; send(GET); }
-		else if (countdown > 0 && --countdown == 0 && edit.points.size() >= 2) send(PREVIEW);
+		if (listingDue) { listingDue=false; refresh(); return; }
+		if (countdown < -1) countdown++;
+		else if (countdown==-1 && !dirty) { countdown=0; send(GET); }
+		else if (countdown > 0 && --countdown == 0 && edit.points.size() >= 2) {
+			if (localMode) calculateWindow();
+			else send(PREVIEW);
+		}
 		else if (tab==Tab.WORK && project!=null && !dirty &&
 				(project.stage()==Stage.BUILDING || project.stage()==Stage.BUILT) && --refreshIn<=0) {
 			refreshIn=100;
@@ -216,17 +254,31 @@ final class Editor extends ToolScreen {
 		pending = null;
 		var restore=restoring;
 		restoring=null;
+		if (r.action()==MAP) {
+			if (client.currentScreen instanceof NetworkScreen n) n.receive(r);
+			return;
+		}
 		if (r.action()==ARCHIVES) {
 			browser.receive(r,Integer.parseInt(sent.text()));
 			return;
 		}
-		catalog = r;
+		if (r.action()==LIST && r.projects()!=null) browser.livePage(sent.text(),r.more());
+		if (r.view()!=null && (r.action()==SAVE || r.action()==SUBMIT || r.action()==AMEND))
+			browser.exitArchive();
+		catalog=ViewUpdates.catalog(catalog,r);
+		if (r.presets()!=null || op!=r.op()) {
+			sets.keySet().removeIf(id->{
+				if (id.equals("default")) return false;
+				var item=find(id);
+				return item==null || item.shelved();
+			});
+		}
 		op = r.op();
-		if (r.action()==LIST && project!=null && !dirty) {
+		if (r.action()==LIST && r.projects()!=null && project!=null && !dirty && !ProjectPanel.archived(project)) {
 			for (var s:r.projects()) if (s.id().equals(project.id()) && s.version()==project.version()) {
 				boolean changed=project.stage()!=s.stage();
 				project=s;
-				if (changed) countdown=-1;
+				if (changed) countdown=-3;
 			}
 		}
 		feedback = Objects.requireNonNullElse(r.message(), "");
@@ -236,10 +288,31 @@ final class Editor extends ToolScreen {
 			decode(download, inspecting, r.files(), r.edits());
 		if (r.action()==UPLOAD) uploadDone(r.presets()!=null && r.presets().stream()
 			.anyMatch(p->p.mine() && p.title().equals(sent.text()) && !knownPresets.contains(p.id())));
-		if (r.view() == null) return;
 		if (requestRevision!=revision) return;
+		if (r.action()==AUTO) {
+			auto.receive(sent.draft(),r.routes()==null?List.of():r.routes());
+			return;
+		}
+		if (r.action()==PREVIEW && sent.sequence()==portionSequence) {
+			portionSequence=-1;
+			if (!localMode) return;
+			if (r.view()==null || !sent.draft().equals(r.view().info().draft())) { previewFailed(feedback); return; }
+			estimating=false;
+			portion=r.view();
+			portionScene=new Blueprint(portion);
+			cam.fit(portionScene.bounds());
+			toast("局部核算完成 · 清单限选段，送审仍按全线");
+			return;
+		}
+		if (r.view() == null) {
+			if (r.action()==PREVIEW) previewFailed(feedback);
+			return;
+		}
 		var info=r.view().info();
-		if (!sent.id().isEmpty() && !info.id().equals(sent.id())) return;
+		if (!sent.id().isEmpty() && !info.id().equals(sent.id())) {
+			if (r.action()==PREVIEW) previewFailed("工程已变化，请重新试算");
+			return;
+		}
 		if (r.action()==HISTORY) {
 			var merged=ViewUpdates.history(view,r.view());
 			if (merged==null || sent.version()!=merged.beforeVersion()) { toast("工程版本已变化，请刷新"); return; }
@@ -252,7 +325,7 @@ final class Editor extends ToolScreen {
 		}
 		if (r.action()==GIVE && r.view().plan()==null) {
 			View updated=ViewUpdates.materials(saved,r.view());
-			if (updated==null) { send(GET); return; }
+			if (updated==null) { countdown=-3; return; }
 			saved=updated;
 			project=info;
 			if (!dirty) show(saved,savedScene);
@@ -273,7 +346,7 @@ final class Editor extends ToolScreen {
 			default -> false;
 		};
 		if (r.action()!=GET && !commit && r.action()!=RETIRE && r.action()!=CANCEL && r.action()!=REJECT && info.version()!=sent.version()) return;
-		if (r.action() == PREVIEW && (!mayReplan() || !draft().equals(sent.draft()))) return;
+		if (r.action() == PREVIEW && (!mayReplan() || !draft().equals(sent.draft()))) { previewFailed("草稿已变化，请重新试算"); return; }
 		if (r.action()==PREVIEW) strategies.remember(r.view());
 		else if (r.action()==CHECK || r.action()==GET || r.action()==AUDIT) strategies.surveyed(r.view());
 		boolean replace=r.action()==GET || commit || project!=null && !info.draft().equals(project.draft()) && !dirty;
@@ -294,6 +367,7 @@ final class Editor extends ToolScreen {
 		}
 		show(r.view(),r.action()==PREVIEW?new Blueprint(r.view()):savedScene);
 		if (r.action()==GET) {
+			boxTool=false;
 			fit();
 			tab(Tab.WORK);
 			if (restore!=null) {
@@ -304,8 +378,19 @@ final class Editor extends ToolScreen {
 	}
 
 	private void show(View next,Blueprint model) {
+		playback.stop();
+		if (repairScene!=null) projection=false;
+		repairScene=null;
+		localMode=false;
+		portionScene=null;
+		portion=null;
+		previewError="";
 		panel.configurationChanges(next);
-		pages.clear();
+		if (view==null || next==null || !view.info().id().equals(next.info().id()) ||
+				view.info().version()!=next.info().version()) {
+			pages.clear();
+			pagedSelection=-1;
+		}
 		compareRevision++;
 		computingDiff=false;
 		estimating=false;
@@ -357,6 +442,8 @@ final class Editor extends ToolScreen {
 				toast("读取失败 · "+bad.getCause().getMessage());
 				return;
 			}
+			var latest=find(id);
+			if (latest==null || latest.shelved()) { toast("该预设已归档或无权访问"); return; }
 			sets.put(id,items);
 			while (sets.size()>4) {
 				String evict=sets.keySet().stream().filter(k->!k.equals("default") && !k.equals(edit.preset)).findFirst().orElseThrow();
@@ -376,7 +463,59 @@ final class Editor extends ToolScreen {
 		},mc);
 	}
 
-	private Draft draft() {
+	Summary project() { return project; }
+
+	void applyRoute(Draft data) { applyDraft(data); }
+
+	void applyDraft(Draft data) {
+		if (data.points().size()>256 || data.points().stream().anyMatch(p->!valid(p.pos()))) {
+			toast("路线超出控制点数量或本维度边界");
+			return;
+		}
+		if (!editing()) { toast("当前版本不可编辑"); return; }
+		clearWindow();
+		change(()->edit.load(data));
+		chart.reset();
+		clip.reset();
+		marker=null;
+		cam.fit(edit.points.stream().map(Point::pos).toList());
+	}
+
+	void openMap() {
+		if (pending!=null || queued!=null) { toast("请等待当前请求完成"); return; }
+		client.setScreen(new NetworkScreen(this));
+	}
+
+	void reference(Line line) {
+		if (!dimension.equals(line.info().dimension())) { toast("参考线不在本维度"); return; }
+		if (line.path().size()<2) { toast("参考线没有有效中心线"); return; }
+		reference=line;
+		snapEnabled=true;
+		cam.fit(line.path());
+		clip.reset();
+		tab(Tab.ROUTE);
+		toast("已加载参考线 · 点击蓝线按实测高度吸附");
+	}
+
+	void open(Summary next) {
+		if (client.currentScreen!=this) client.setScreen(this);
+		if (!dimension.equals(next.dimension())) { toast("请前往 "+next.dimension()); return; }
+		leaveDraft(()->perform(new Request(GET,next.id(),next.version(),null,"",Map.of(),List.of())));
+	}
+
+	void repairProjection(List<Cell> cells) {
+		if (view==null || dirty || cells==null || cells.isEmpty()) {
+			toast("请先巡检并选择需维修的区域");
+			return;
+		}
+		clearWindow();
+		repairScene=new Blueprint(view,cells,true);
+		clip.reset();
+		projection=true;
+		toast("维修投影 · "+cells.size()+" 格，O 显隐，检查页可切回全线");
+	}
+
+	Draft draft() {
 		return edit.snapshot();
 	}
 
@@ -405,7 +544,7 @@ final class Editor extends ToolScreen {
 	}
 
 	void locate(BlockPos p) {
-		if (!clip.contains(p)) clip.reset();
+		clip.reveal(p);
 		marker = p;
 		cam.focus(p);
 		cam.zoom = Math.max(9, cam.zoom);
@@ -433,6 +572,7 @@ final class Editor extends ToolScreen {
 
 	private void checkpoint() {
 		dragBase=draft();
+		dragView=view;
 	}
 
 	private void change(Runnable action) {
@@ -451,6 +591,10 @@ final class Editor extends ToolScreen {
 	}
 
 	private void changed() {
+		playback.stop();
+		previewError="";
+		portion=null;
+		portionScene=repairScene=null;
 		revision++;
 		compareRevision++;
 		computingDiff=false;
@@ -462,7 +606,7 @@ final class Editor extends ToolScreen {
 			return;
 		}
 		estimating=true;
-		if(edit.points.size()<2) { estimating=false; scene=null; }
+		if(edit.points.size()<2) { estimating=false; scene=null; localMode=false; }
 		view = null;
 		prior=null;
 		changes=null;
@@ -525,7 +669,8 @@ final class Editor extends ToolScreen {
 	private int layer() { return edit.selected < 0 ? (int)Math.round(cam.y) : edit.points.get(edit.selected).pos().getY(); }
 
 	void project(net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext context) {
-		if (!estimating && compare==Compare.CURRENT) scene.project(context,clearances,clip);
+		if (!estimating && previewError.isEmpty() && compare==Compare.CURRENT && view!=null && !localMode)
+			(repairScene==null?scene:repairScene).project(context,clearances,clip);
 	}
 
 	void compare(Compare mode) {
@@ -534,8 +679,11 @@ final class Editor extends ToolScreen {
 		computingDiff=false;
 		if (mode==Compare.CURRENT) {
 			compare=mode;
+			if (!dirty && saved!=null && view!=saved) show(saved,savedScene);
 			return;
 		}
+		playback.stop();
+		clearWindow();
 		if (view.beforeCells()==null || view.beforeCells().isEmpty()) {
 			if (pending!=null || queued!=null) { toast("请等待上一项操作完成"); return; }
 			if (view.beforeVersion()<=0 || project==null) { toast("上一版只有控制线记录"); return; }
@@ -562,27 +710,144 @@ final class Editor extends ToolScreen {
 		if (mode==Compare.CHANGES) toast("绿新增 · 红撤出 · 黄替换，含净空");
 	}
 
+	private void toggleCutaway() {
+		if (clip.cutaway()) clip.cutAt(Integer.MAX_VALUE);
+		else {
+			clip.cutAt(layer());
+			showSurface=true;
+			toast("地下透视 · 隐藏 Y "+layer()+" 以上的设计，蓝色表示上方地表");
+		}
+	}
+
+	private void startPlayback() {
+		if (view==null || compare!=Compare.CURRENT || view.plan().cells().isEmpty()) {
+			toast("请先取得完整预览");
+			return;
+		}
+		clearWindow();
+		playback.start(view);
+		tab(Tab.ROUTE);
+	}
+
+	private void clearWindow() {
+		if (!localMode) return;
+		localMode=false;
+		portion=null;
+		portionScene=null;
+		estimating=false;
+		previewError="";
+		if (view==null && edit.points.size()>=2) {
+			estimating=true;
+			countdown=1;
+		}
+	}
+
+	private void calculateWindow() {
+		if (pending!=null || queued!=null || !editing()) {
+			toast("请先等待当前请求完成");
+			return;
+		}
+		Draft selected;
+		try {
+			selected=edit.window();
+		} catch (IllegalArgumentException bad) {
+			if (localMode) previewFailed(bad.getMessage());
+			toast(bad.getMessage());
+			return;
+		}
+		playback.stop();
+		localMode=true;
+		portion=null;
+		portionScene=null;
+		var request=new Request(PREVIEW,project==null?"":project.id(),project==null?0:project.version(),
+			selected,"",Map.of(),List.of());
+		portionSequence=request.sequence();
+		perform(request);
+	}
+
+	private void windowRows() {
+		pair("重算选段",this::calculateWindow,"返回全线",this::clearWindow);
+		if (portion==null) return;
+		label("局部 "+(portion.info().draft().points().size()-1)+" 段 · "+portion.plan().cells().size()+" 格",TEAL);
+		label("手拆 "+portion.blocked().size()+" · 待查 "+portion.unknown().size(),GOLD);
+		paragraph("当前只核算选段。接缝、变体、桥端和总价以全线复核为准。",MUTED);
+		int i=pageOf("局部问题",portion.plan().issues().size(),3);
+		for (var issue:portion.plan().issues().subList(i,Math.min(i+3,portion.plan().issues().size()))) {
+			paragraph(issue.reason(),issue.blocking()?RED:GOLD);
+			if (issue.pos()!=null) row("定位 "+issue.pos().toShortString(),()->locate(issue.pos()));
+		}
+		var costs=new ArrayList<>(new TreeMap<>(portion.need()).entrySet());
+		int start=pageOf("局部材料",costs.size(),5);
+		for (var entry:costs.subList(start,Math.min(start+5,costs.size()))) {
+			var item=net.minecraft.registry.Registries.ITEM.get(new net.minecraft.util.Identifier(entry.getKey()));
+			label(item.getName().getString()+" × "+entry.getValue(),WHITE);
+		}
+	}
+
+	private void copy() {
+		if (compare!=Compare.CURRENT || !editing()) return;
+		try {
+			clipboard=edit.copy();
+			toast("已复制 "+(clipboard.points().size()-1)+" 段 · Ctrl+V 粘贴到指针处");
+		} catch (IllegalArgumentException bad) { toast(bad.getMessage()); }
+	}
+
+	private void paste(BlockPos pos) {
+		if (clipboard==null) { toast("请先复制路段"); return; }
+		change(()->edit.paste(clipboard,pos,this::valid));
+	}
+
+	private BlockPos snappedPoint(double x,double y,boolean moving) {
+		var target=cam.ground(x,y,layer());
+		if (!snapEnabled && !(moving && hasShiftDown())) return target;
+		if (reference!=null) {
+			var hit=canvas.snapReference(reference.path(),x,y);
+			if (hit!=null) return hit;
+		}
+		var onLine=canvas.snapToRoute(moving ? dragView : view,x,y,moving);
+		return onLine!=null?onLine:canvas.align(target,moving?edit.selected:edit.points.size());
+	}
+
+	private void selectionOverlay() {
+		if (drag==Drag.BOX) {
+			int x=(int)Math.min(boxX,mx),y=(int)Math.min(boxY,my);
+			int w=(int)Math.abs(boxX-mx)+1,h=(int)Math.abs(boxY-my)+1;
+			g.fill(x,y,x+w,y+h,0x4057dec4);
+			g.drawBorder(x,y,w,h,TEAL);
+		}
+		if (snapped!=null) {
+			int x=cam.px(snapped),y=cam.py(snapped);
+			g.drawBorder(x-7,y-7,15,15,Blueprint.EMPTY);
+			text(snapped.toShortString(),x+9,y-10,Blueprint.EMPTY);
+		}
+	}
+
 	@Override
 	void draw() {
 		cam.layout(mapW,mapH);
 		g.enableScissor(0, HEADER, mapW, height - FOOT);
 		g.fillGradient(0, HEADER, mapW, height - FOOT, 0xff182a32, 0xff101920);
-		if (showSurface) Blueprint.surface(this,cam);
+		if (showSurface) Blueprint.surface(this,cam,clip);
 		cam.grid(g);
 		hint = "左键增点或拖动 · 右键平移 · 滚轮缩放 · 3D 左拖旋转";
 		Blueprint shown=switch(compare) {
 			case BEFORE -> prior;
 			case CHANGES -> changes;
-			case CURRENT -> scene;
+			case CURRENT -> portionScene==null?scene:portionScene;
 		};
-		if (shown != null) shown.render(this,cam,detailed && compare!=Compare.CHANGES,clip,clearances || compare==Compare.CHANGES,estimating);
+		boolean stale=estimating || !previewError.isEmpty();
+		if (shown != null) shown.render(this,cam,detailed && compare!=Compare.CHANGES,clip,
+			clearances || compare==Compare.CHANGES,stale,playback);
 		g.getMatrices().push();
 		g.getMatrices().translate(0,0,350);
+		if (reference!=null && compare==Compare.CURRENT) canvas.reference(reference.path());
 		if (compare!=Compare.CURRENT) canvas.lines(view.before().points(), true);
 		if (compare!=Compare.BEFORE) canvas.lines(edit.points, false);
 		if (estimating) canvas.sketch();
+		if (tab==Tab.ROUTE && editing() && !localMode && !playback.active()) auto.overlay(cam,canvas);
 		canvas.handles(compare==Compare.BEFORE?view.before().points():edit.points,compare==Compare.BEFORE,
 			editing(),compare==Compare.CURRENT?junctions:Map.of());
+		selectionOverlay();
 		if (marker != null) g.drawBorder(cam.px(marker)-8,cam.py(marker)-8,17,17,RED);
 		if (edit.points.isEmpty()) {
 			g.drawCenteredTextWithShadow(textRenderer, "点击地图设置起点", mapW/2, HEADER+mapH/2-6, WHITE);
@@ -594,7 +859,12 @@ final class Editor extends ToolScreen {
 		int y = height - FOOT - 15;
 		String location = cam.ground(mx,my,layer()).toShortString();
 		String caption = pending != null ? "正在同步…" : cam.inside(mx,my) ? location : dimension;
-		if (estimating) caption="试算中 · 灰色为旧方案";
+		if (clip.cutaway()) caption="透视 Y≤"+clip.ceiling()+" · "+caption;
+		if (repairScene!=null && projection) caption="维修投影 · "+repairScene.size()+" 格";
+		if (playback.active()) caption="施工预演 · "+playback.status();
+		if (localMode) caption=portion==null?"选段核算":"局部结果 · "+portion.plan().cells().size()+" 格";
+		if (estimating) caption=(localMode?"选段":"全线")+"试算中 · 灰色为旧方案";
+		if (!previewError.isEmpty()) caption="未能预览 · "+previewError;
 		if (compare!=Compare.CURRENT) caption=compare==Compare.BEFORE ? "查看 "+previousName()+" · "+target() : "绿新增 · 红撤出 · 黄替换";
 		g.fill(0,y,mapW,y+15,0xbd0b1418);
 		text(shorten(caption,mapW-44), 5,y+4,MUTED);
@@ -607,6 +877,8 @@ final class Editor extends ToolScreen {
 		button(6+2*b,HEADER+4,b,"投影",projection,() -> projection=!projection);
 		button(7+3*b,HEADER+4,b,detailed ? "模型" : "状态",detailed,() -> detailed=!detailed);
 		if (compare!=Compare.CURRENT) button(4,HEADER+24,68,"返回当前版",true,()->compare(Compare.CURRENT));
+		else if (localMode) button(4,HEADER+24,68,"返回全线",true,this::clearWindow);
+		else if (playback.active()) button(4,HEADER+24,68,"结束预演",true,playback::stop);
 		text(shorten(edit.route + (dirty ? " *" : ""), mapW-55),52,8,WHITE);
 		if (compare==Compare.CURRENT && chart.open) chart.draw(this,edit,view);
 		int step = (sideW-8)/3;
@@ -615,11 +887,19 @@ final class Editor extends ToolScreen {
 			button(mapW+4+i%3*step,4+i/3*21,step-1,t.label,tab==t,() -> tab(t));
 		}
 		beginRows(46);
+		if (!previewError.isEmpty() && tab!=Tab.CHECKS) {
+			paragraph(previewError,RED);
+			row("重新试算",()->{ if (localMode) calculateWindow(); else send(PREVIEW); });
+		}
 		switch (tab) {
 			case ROUTE -> routeTab();
 			case PRESETS -> presetsTab();
 			case CHECKS -> checksTab();
-			case WORK -> panel.work(project,view,compare,op,dirty,edit,presetName());
+			case WORK -> {
+				panel.work(project,view,compare,op,dirty,edit,presetName());
+				if (compare==Compare.CURRENT && !dirty && project!=null && view!=null && !ProjectPanel.archived(project))
+					team.draw(project,view,op);
+			}
 			case STOCK -> panel.stock(project,view,compare,dirty,catalog);
 			case LISTING -> browser.draw(project,catalog,backups);
 		}
@@ -641,12 +921,13 @@ final class Editor extends ToolScreen {
 
 	private boolean inspectCell(double x,double y) {
 		Blueprint shown=switch(compare) {
-			case CURRENT -> scene;
+			case CURRENT -> portionScene==null?scene:portionScene;
 			case BEFORE -> prior;
 			case CHANGES -> changes;
 		};
-		if(shown==null || estimating) return false;
+		if(shown==null || estimating || !previewError.isEmpty()) return false;
 		List<Cell> hits=shown.pick(cam,x,y,clip,clearances || compare==Compare.CHANGES);
+		if (playback.active()) hits=hits.stream().filter(playback::includes).toList();
 		if (hits.isEmpty()) return false;
 		Cell c=hits.get(pickIndex(x,y,hits.size()));
 		marker=c.pos();
@@ -702,6 +983,14 @@ final class Editor extends ToolScreen {
 			drag=cam.orbit ? Drag.ROTATE : Drag.PAN;
 			return true;
 		}
+		if (boxTool || hasControlDown() && hasShiftDown()) {
+			extendBox=hasControlDown() && boxTool;
+			boxTool=false;
+			boxX=x;
+			boxY=y;
+			drag=Drag.BOX;
+			return true;
+		}
 		if (editing() && cam.orbit && edit.selected>=0 && canvas.hit(x,y,edit.points.get(edit.selected).pos(),-23)) {
 			checkpoint();
 			drag = Drag.HEIGHT;
@@ -722,6 +1011,11 @@ final class Editor extends ToolScreen {
 				checkpoint();
 				drag=Drag.POINT;
 			}
+			return true;
+		}
+		if (hasControlDown()) {
+			extendBox=true;
+			boxX=x; boxY=y; drag=Drag.BOX;
 			return true;
 		}
 		for (var p : junctions.keySet()) if (editing() && clip.contains(p) && canvas.hit(x,y,p,0)) {
@@ -763,15 +1057,26 @@ final class Editor extends ToolScreen {
 			tab(Tab.ROUTE);
 			return true;
 		}
+		if (snapEnabled && reference!=null && editing() && tab==Tab.ROUTE && canvas.snapReference(reference.path(),x,y)!=null) {
+			add(snappedPoint(x,y,false),edit.points.size());
+			return true;
+		}
 		if (cam.orbit && !hasShiftDown()) drag=Drag.ROTATE;
-		else if (editing() && tab==Tab.ROUTE) add(cam.ground(x,y,layer()),edit.points.size());
+		else if (editing() && tab==Tab.ROUTE) add(snappedPoint(x,y,false),edit.points.size());
 		else drag=Drag.PAN;
 		return true;
 	}
 
 	@Override
 	public boolean mouseReleased(double x,double y,int button) {
+		if (drag==Drag.BOX) {
+			canvas.selectBox(boxX,boxY,x,y,extendBox);
+			tab(Tab.ROUTE);
+			toast("已选 "+edit.size()+" 个控制点");
+		}
 		if (dragBase!=null) edit.changed(dragBase);
+		dragView=null;
+		snapped=null;
 		dragBase=null;
 		chartDrag=false;
 		drag=Drag.IDLE;
@@ -781,11 +1086,13 @@ final class Editor extends ToolScreen {
 	@Override
 	public boolean mouseDragged(double x,double y,int button,double dx,double dy) {
 		switch (drag) {
+			case BOX -> { return true; }
 			case ROTATE -> cam.rotate(dx,dy);
 			case PAN -> cam.pan(dx,dy);
 			case POINT -> {
 				if (edit.selected>=0 && editing()) {
-					var target=cam.ground(x,y,layer());
+					var target=snappedPoint(x,y,true);
+					snapped=snapEnabled || hasShiftDown()?target:null;
 					if (!valid(target)) { toast("控制点超出世界边界"); return true; }
 					try {
 						edit.translate(target.subtract(edit.points.get(edit.selected).pos()),this::valid);
@@ -817,6 +1124,12 @@ final class Editor extends ToolScreen {
 	@Override
 	public boolean keyPressed(int key,int scan,int mods) {
 		if (!modal() && drag==Drag.IDLE) {
+			if (key==GLFW.GLFW_KEY_C && hasControlDown()) { copy(); return true; }
+			if (key==GLFW.GLFW_KEY_V && hasControlDown()) {
+				if (!cam.inside(mx,my)) toast("请将指针移到地图上的粘贴起点");
+				else paste(snappedPoint(mx,my,false));
+				return true;
+			}
 			if (key==GLFW.GLFW_KEY_A && hasControlDown()) { edit.selectAll(); return true; }
 			if (key==GLFW.GLFW_KEY_Y && hasControlDown()) { restoreHistory(true); return true; }
 			if (key==GLFW.GLFW_KEY_DELETE) { delete(); return true; }
@@ -843,10 +1156,27 @@ final class Editor extends ToolScreen {
 
 	private void routeTab() {
 		pair(chart.open?"收起纵断面":"纵断面",()->chart.open=!chart.open,"只看选段",this::fitSelected);
-		row("第一人称 · 沿线预览",this::ride);
+		if (playback.active()) playback.rows(this);
+		else pair("第一人称",this::ride,"施工预演",this::startPlayback);
+		if (editing()) auto.draw(draft());
+		else if (pending!=null && pending.action()==AUTO) paragraph("正在比较五种方案 · 沿线勘察中…",GOLD);
+		if (localMode) windowRows();
+		if (reference!=null) {
+			label("蓝色参考 · "+reference.info().draft().title()+" v"+reference.info().version(),Blueprint.EMPTY);
+			pair("定位参考线",()->cam.fit(reference.path()),"移除参考线",()->reference=null);
+		}
 		label(edit.points.size()+" 个控制点 · "+(dirty ? "未保存" : stage()), GOLD);
 		if (editing()) {
 			pair("撤销",this::back,"重做",()->restoreHistory(true));
+			pair(boxTool?"取消框选":"框选",()->{ boxTool=!boxTool; if (boxTool) toast("在地图上按住左键拖出矩形"); },
+				snapEnabled?"吸附 · 开":"吸附 · 关",()->snapEnabled=!snapEnabled);
+			pair("参考线路",this::openMap,clip.cutaway()?"退出透视":"地下透视",this::toggleCutaway);
+			if (!localMode && edit.leg()>=0) row("局部重算 · 仅核算选段",this::calculateWindow);
+			pair("复制路段",this::copy,"粘贴至…",()->{
+				if (clipboard==null) { toast("请先选择连续的路段并复制"); return; }
+				var at=edit.points.isEmpty()?client.player.getBlockPos():edit.points.get(edit.points.size()-1).pos();
+				input("粘贴首点 X Y Z · 与终点同址时接续",at.toShortString(),value->paste(parse(value)));
+			});
 			pair("改名",() -> input("工程名称",edit.route,s -> change(() -> edit.route=s)), "全选",edit::selectAll);
 			row(gaugeName(edit.gauge)+" · 点击切换",() -> change(() -> {
 				edit.gauge = edit.gauge==0 ? 5 : edit.gauge==5 ? 7 : 0;
@@ -892,7 +1222,11 @@ final class Editor extends ToolScreen {
 			row("管理 · 保存与送审",true,() -> tab(Tab.WORK));
 		}
 		row("定位玩家",() -> locate(client.player.getBlockPos()));
-		paragraph("Ctrl 点选多个点后可成组拖动，Ctrl+A 全选。Shift 单击插入点。3D 拖黄色手柄调高。",MUTED);
+		paragraph("Ctrl 点选或拖空白处加选，Ctrl+Shift 框选。Ctrl+C 复制连续路段，Ctrl+V 从指针位置续接。Shift 单击插点或拖动吸附。3D 黄柄调高。",MUTED);
+		if (pagedSelection!=edit.selected) {
+			pagedSelection=edit.selected;
+			if (pagedSelection>=0) pages.put("控制点",pagedSelection/12);
+		}
 		int start=pageOf("控制点",edit.points.size(),12);
 		for (int i=start;i<Math.min(start+12,edit.points.size());i++) {
 			final int n=i;
@@ -945,8 +1279,9 @@ final class Editor extends ToolScreen {
 		pair("导入校正",this::openWorkshop,"刷新",this::refresh);
 		if (sets.containsKey(edit.preset)) {
 			paragraph("点变体切换优先、固定、自动",TEAL);
-			for (Template t : sets.get(edit.preset)) {
-				if (t.width()!=edit.gauge && !(t.width()==-1 && edit.gauge!=0)) continue;
+			var variants=sets.get(edit.preset).stream().filter(t->t.width()==edit.gauge || t.width()==-1 && edit.gauge!=0).toList();
+			int variantStart=pageOf("变体",variants.size(),10);
+			for (Template t : variants.subList(variantStart,Math.min(variantStart+10,variants.size()))) {
 				String key = t.kind().name();
 				String prefer="@prefer."+key;
 				boolean fixed=t.name().equals(edit.choices.get(key)), preferred=t.name().equals(edit.choices.get(prefer));
@@ -961,6 +1296,12 @@ final class Editor extends ToolScreen {
 		if (catalog==null || catalog.presets()==null) return;
 		int first=pageOf("套装库",catalog.presets().size(),8);
 		for (Preset p : catalog.presets().subList(first,Math.min(first+8,catalog.presets().size()))) {
+			if (p.shelved()) {
+				label("已归档 · "+p.title()+" v"+p.version(),MUTED);
+				if (p.mine()) row("恢复私有版本",()->confirm("恢复 "+p.title()+" v"+p.version()+" 并占用一个版本名额？",
+					()->presetAction(RESTORE_PRESET,p.id(),false)));
+				continue;
+			}
 			label((p.published() ? "公开" : p.pending() ? "待审" : "私有")+" · "+p.owner(),MUTED);
 			row(p.title()+" v"+p.version(),p.id().equals(edit.preset),() -> {
 				if (!(p.mine() || p.published())) { toast("该私有版本仅供审批"); return; }
@@ -977,7 +1318,11 @@ final class Editor extends ToolScreen {
 					client.setScreen(new Workshop(this,p.title(),Map.of(),List.of(),false));
 				});
 			} else row("检查接口与模型",() -> presetAction(DOWNLOAD,p.id(),true));
-			if (p.mine() && !p.published() && !p.pending()) row("申请公开",() -> confirm("申请将这个版本公开？",() -> presetAction(PUBLISH,p.id(),false)));
+			if (p.mine() && !p.published() && !p.pending()) pair("申请公开",() -> confirm("申请将这个版本公开？",() -> presetAction(PUBLISH,p.id(),false)),
+				"归档版本",()->{
+					if (draft().presets().contains(p.id())) { toast("当前路线仍引用该版本，请先更换"); return; }
+					confirm("归档 "+p.title()+" v"+p.version()+"？可在套装库恢复",()->presetAction(SHELVE,p.id(),false));
+				});
 			if (op && p.pending()) pair("允许发布",() -> presetAction(ALLOW,p.id(),false),"拒绝发布",() -> presetAction(DENY,p.id(),false));
 		}
 	}
@@ -986,6 +1331,8 @@ final class Editor extends ToolScreen {
 	private void checksTab() {
 		pair("地表 "+(showSurface?"开":"关"),() -> showSurface=!showSurface,
 			"净空 "+(clearances?"开":"关"),() -> clearances=!clearances);
+		row(clip.cutaway()?"退出地下透视":"地下透视 · 剖开至当前层",clip.cutaway(),this::toggleCutaway);
+		if (repairScene!=null) row("恢复全线投影",()->repairScene=null);
 		clip.rows(this);
 		label("青色放置 · 金色轨道",TEAL);
 		label("绿色保留 · 红色手拆",Blueprint.KEEP);
@@ -994,7 +1341,8 @@ final class Editor extends ToolScreen {
 		if (editing() && mayReplan() && edit.points.size()>=2) row("重新勘察与预览",true,() -> send(PREVIEW));
 		else if (project!=null && !ProjectPanel.archived(project) && (project.mine() || op || project.invited())
 			&& project.stage()!=Stage.BUILDING && project.stage()!=Stage.BUILT) row("复核已存 v"+project.version(),true,() -> send(CHECK));
-		if (!feedback.isEmpty()) paragraph(feedback,GOLD);
+		if (!previewError.isEmpty()) paragraph(previewError,RED);
+		else if (!feedback.isEmpty()) paragraph(feedback,GOLD);
 		if (view==null) return;
 		label(view.plan().cells().size()+" 格 · 保留 "+view.keep().size(),TEAL);
 		panel.extensionRows(view);
@@ -1040,12 +1388,13 @@ final class Editor extends ToolScreen {
 				row((blocked?"手拆 ":"勘察 ")+pos.toShortString(),() -> locate(pos));
 			}
 		}
-		for (var e:junctions.entrySet()) {
+		int junctionStart=pageOf("路口",junctions.size(),6);
+		for (var e:junctions.entrySet().stream().skip(junctionStart).limit(6).toList()) {
 			row("路口 · "+e.getValue(),() -> locate(e.getKey()));
 			if (editing()) row("修改名称",() -> renameJunction(e.getKey()));
 		}
 		if (!view.plan().filters().isEmpty()) {
-			paragraph("预装普通命名牌共 "+(view.plan().filters().size()*23)+" 张。每个识别漏斗使用 2 张指令牌和 21 张命名占位牌，五槽数量为 2、6、5、5、5。",MUTED);
+			paragraph("初装规格共 "+(view.plan().filters().size()*23)+" 张。每斗使用 2 张方向牌和 21 张占位牌，五槽数量为 2、6、5、5、5。复用旧设备时按物资页缺口备料。",MUTED);
 		}
 		var filters=view.plan().filters();
 		int filterStart=pageOf("装填",filters.size(),6);
@@ -1062,6 +1411,8 @@ final class Editor extends ToolScreen {
 	}
 
 	void newProject() {
+		browser.exitArchive();
+		boxTool=false;
 		backups.saved();
 		edit.reset(new Draft("新线路","default",0,List.of(),Map.of(),Map.of()));
 		project=null;

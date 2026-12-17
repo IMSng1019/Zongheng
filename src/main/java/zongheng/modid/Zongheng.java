@@ -34,6 +34,10 @@ public class Zongheng implements ModInitializer {
 			var service=WORLDS.get(server);
 			if (service!=null) service.tick();
 		});
+		ServerPlayConnectionEvents.JOIN.register((handler,sender,server)->{
+			var service=WORLDS.get(server);
+			if (service!=null) service.joined(handler.player);
+		});
 		ServerPlayConnectionEvents.DISCONNECT.register((handler,server)->INBOXES.remove(handler));
 		ServerPlayNetworking.registerGlobalReceiver(Wire.ID,(server,player,handler,buf,response)->{
 			try {

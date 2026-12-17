@@ -8,6 +8,12 @@ import net.minecraft.util.Identifier;
 import zongheng.modid.Receipt;
 
 import java.util.*;
+import java.nio.file.Path;
+import java.io.IOException;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtSizeTracker;
+import net.minecraft.util.WorldSavePath;
+import zongheng.modid.mixin.ServerSessionAccessor;
 
 final class InventoryOps {
 	private final PlayerInventory bag;
@@ -38,9 +44,42 @@ final class InventoryOps {
 		return id;
 	}
 
+	static boolean confirmed(Path path,boolean host,String expected) {
+		try {
+			var tag=NbtIo.readCompressed(path,new NbtSizeTracker(128L*1024*1024,256));
+			if (host) tag=tag.getCompound("Data").getCompound("Player");
+			return !expected.isEmpty() && expected.equals(tag.getString("zongheng:transaction"));
+		} catch (IOException | RuntimeException bad) {
+			return false;
+		}
+	}
+
 	private void commit(String id) {
 		((Receipt)player).zongheng$setReceipt(id);
-		flush();
+		try {
+			flush();
+			if (player.networkHandler!=null) {
+				var server=player.server;
+				boolean host=server.isHost(player.getGameProfile());
+				var data=server.getSavePath(WorldSavePath.PLAYERDATA).resolve(player.getUuid()+".dat");
+				// The integrated host is restored from level.dat first. Persist the
+				// same metadata that vanilla saves, without flushing every chunk.
+				if (host) {
+					var props=server.getSaveProperties();
+					props.getMainWorldProperties().setWorldBorder(server.getOverworld().getWorldBorder().write());
+					props.setCustomBossEvents(server.getBossBarManager().toNbt());
+					((ServerSessionAccessor)server).zongheng$session().backupLevelDataFile(
+						server.getRegistryManager(),props,server.getPlayerManager().getUserData());
+				}
+				if (!confirmed(data,false,id) || host && !confirmed(server.getSavePath(WorldSavePath.LEVEL_DAT),true,id))
+					throw new IllegalStateException("背包回执未写入存档");
+			}
+		} catch (RuntimeException failure) {
+			// Never let a later request replay the in-memory receipt as a disk receipt.
+			store.broken=true;
+			zongheng.modid.Zongheng.LOGGER.error("背包保存待核对 {}",player.getUuid(),failure);
+			throw new IllegalStateException("背包存盘未确认，已冻结工程。请检查存储，正常关服重启后核对");
+		}
 		recover();
 	}
 
@@ -53,7 +92,8 @@ final class InventoryOps {
 			Project p=store.data.projects.get(transfer.project());
 			transfer.items().forEach((item,n)->{
 				if (transfer.project().isEmpty()) refunds.merge(item,-n,Integer::sum);
-				else if (p!=null && p.version==transfer.version() && p.canGive(user)) p.ledger.give(user,item,n);
+				else if (p!=null && p.version==transfer.version() && (p.canGive(user) || p.stage==zongheng.modid.Model.Stage.OPEN &&
+						(p.owner.equals(user) || p.invites.contains(user)))) p.ledger.give(user,item,n);
 				else refunds.merge(item,n,Integer::sum);
 			});
 			refunds.values().removeIf(n->n==0);
@@ -93,6 +133,10 @@ final class InventoryOps {
 	}
 
 	int give(Project p,String selection) {
+		return give(p,selection,null);
+	}
+
+	int give(Project p,String selection,Map<String,Integer> repair) {
 		String[] parts=selection.strip().split("\\s+");
 		int limit=parts.length==2?Integer.parseInt(parts[1]):Integer.MAX_VALUE;
 		Map<String,Integer> given=new HashMap<>();
@@ -102,7 +146,8 @@ final class InventoryOps {
 			if (stack.isEmpty() || stack.hasNbt()) continue;
 			String item=Site.id(stack.getItem());
 			if (!parts[0].isEmpty() && !parts[0].equals(item)) continue;
-			int due=p.ledger.missing(item,p.need.getOrDefault(item,0))-given.getOrDefault(item,0);
+			int due=(repair==null?p.ledger.missing(item,p.need.getOrDefault(item,0)):
+				repair.getOrDefault(item,0)-p.ledger.available(item))-given.getOrDefault(item,0);
 			int n=Math.min(Math.min(due,stack.getCount()),limit-count);
 			if (n<=0) continue;
 			changes.put(stack,n);

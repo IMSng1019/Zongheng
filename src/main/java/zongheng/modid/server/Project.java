@@ -19,6 +19,12 @@ final class Project {
 	Set<UUID> beforeInvites=Set.of();
 	long survey;
 	Audit audit = new Audit();
+	Crew crew=new Crew();
+	Filter filling;
+	boolean recover;
+	transient Repair repair;
+	transient int repairOffset;
+	transient List<BlockPos> mapPath;
 
 	boolean reviewed() {
 		return submitted!=null ? submitted : stage!=Stage.DRAFT && stage!=Stage.CANCELLED;
@@ -53,7 +59,7 @@ final class Project {
 	transient Set<Long> keep = new HashSet<>(), blocked = new HashSet<>(), unknown = new HashSet<>();
 	transient List<Issue> problems = new ArrayList<>();
 	transient int delay, monitor, foundation, waitingTicks, inspection;
-	transient boolean busy, recover;
+	transient boolean busy;
 	transient Map<Long,Cell> index;
 	Set<Long> faults = new HashSet<>();
 	transient boolean auditChanged;
@@ -87,7 +93,7 @@ final class Project {
 
 	Summary info(UUID user) {
 		String network=operating==null?atp:"运营 v"+operating.version+" · "+operating.atp;
-		return new Summary(id,ownerName,dimension,draft,version,stage,owner.equals(user),invites.contains(user),note,network+Atp.status(this),cursor,plan.cells().size());
+		return new Summary(id,ownerName,dimension,draft,version,stage,owner.equals(user),invites.contains(user),note,network+Atp.status(this),cursor,plan.cells().size(),operating!=null?operating.version:stage==Stage.OPEN?version:0);
 	}
 
 	View view(UUID user) { return view(user,false,false); }
@@ -104,9 +110,9 @@ final class Project {
 		boolean history=historyVisible(user,op);
 		// Published plans and survey sets are replaced as units, never edited in place.
 		return new View(info(user),displayed,history?before:null,before==null || history?Map.copyOf(previous):Map.of(),
-			Map.copyOf(need),ledger.totals(null),ledger.totals(user),materialsOnly?null:keep,materialsOnly?null:blocked,
+			Map.copyOf(need),ledger.net(null),ledger.net(user),materialsOnly?null:keep,materialsOnly?null:blocked,
 			materialsOnly?null:unknown,materialsOnly?null:underwater,added,released,List.of(),history?beforeVersion:0,
-			Map.of(),List.of(),survey);
+			Map.of(),List.of(),survey,crew.snapshot(this,user,op));
 	}
 
 	static View history(Summary info,int version,Plan plan) {

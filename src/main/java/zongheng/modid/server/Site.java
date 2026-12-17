@@ -1,6 +1,7 @@
 package zongheng.modid.server;
 
 import net.minecraft.block.*;
+import net.minecraft.block.entity.HopperBlockEntity;
 import net.minecraft.item.Item;
 import net.minecraft.registry.Registries;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -34,14 +35,18 @@ final class Site implements Terrain {
 	final List<BlockPos> probes=new ArrayList<>();
 	Set<Long> explored=Set.of();
 	final Set<Long> seen;
+	private final Set<Long> timedOut=new HashSet<>();
+	private int optionalStart=Integer.MAX_VALUE;
 	private final Set<Long> keep=new HashSet<>(), blocked=new HashSet<>(), unknown=new HashSet<>(), underwater=new HashSet<>();
 	private final List<Issue> problems=new ArrayList<>();
+	private final Map<Long,String> filterLabels=new HashMap<>();
 	private Map<String,Integer> need;
 	private long survey=1;
 	private boolean routing;
 	String collision;
 	int i, wait;
-	boolean conflict, unsafe;
+	boolean conflict, unsafe, auto;
+	private boolean changed;
 	final int floor;
 
 	Site(ServerPlayerEntity actor,Project p,Config config,Collection<Project> projects) {
@@ -93,6 +98,7 @@ final class Site implements Terrain {
 			line(from,corner,n==1,n==points.size()-1 && same(corner,to));
 			line(corner,to,n==1 && same(from,corner),n==points.size()-1);
 		}
+		if (auto) widen(points);
 		for (Project other:projects) {
 			if (other.active() && !other.id.equals(p.id) && other.dimension.equals(p.dimension)) reserved.add(other.index());
 			if (!compatible(other)) continue;
@@ -103,6 +109,45 @@ final class Site implements Terrain {
 				Direction dir=Direction.fromVector(b.getX()-a.getX(),0,b.getZ()-a.getZ());
 				joins.computeIfAbsent(a.asLong(),k->EnumSet.noneOf(Direction.class)).add(dir);
 				joins.computeIfAbsent(b.asLong(),k->EnumSet.noneOf(Direction.class)).add(dir.getOpposite());
+			}
+		}
+	}
+
+	// The request's original corridor always comes first. Include the other
+	// elbow and parallel detours for automatic comparison on the same snapshot.
+	private void widen(List<Point> points) {
+		optionalStart=columns.size();
+		int length=0;
+		for(int n=1;n<points.size();n++) length+=points.get(n-1).pos().getManhattanDistance(points.get(n).pos());
+		int radius=length>3000?8:16;
+		if(columns.size()>260000) throw new IllegalArgumentException("智能选线采样超限，请分段规划");
+		var sampled=new HashSet<Long>();
+		for(var pos:columns) sampled.add(pos.asLong());
+		for(int n=1;n<points.size();n++) {
+			var a=points.get(n-1).pos();
+			var b=points.get(n).pos();
+			for(boolean xFirst:new boolean[]{true,false}) {
+				int y=(Math.abs(b.getX()-a.getX())>=Math.abs(b.getZ()-a.getZ()))==xFirst?b.getY():a.getY();
+				var corner=xFirst?new BlockPos(b.getX(),y,a.getZ()):new BlockPos(a.getX(),y,b.getZ());
+				if(same(a,corner)) corner=a;
+				if(same(b,corner)) corner=b;
+				widen(a,corner,radius,sampled);
+				widen(corner,b,radius,sampled);
+				if(columns.size()>=260000) return;
+			}
+		}
+	}
+
+	private void widen(BlockPos a,BlockPos b,int radius,Set<Long> sampled) {
+		int dx=Integer.compare(b.getX(),a.getX()), dz=Integer.compare(b.getZ(),a.getZ());
+		int length=Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ());
+		if(length==0) return;
+		for(int n=-radius;n<=length+radius;n++) {
+			int y=a.getY()+(int)Math.round((b.getY()-a.getY())*Math.max(0,Math.min(1,(double)n/length)));
+			for(int d=-radius;d<=radius;d++) {
+				if(columns.size()>=260000) return;
+				var pos=new BlockPos(a.getX()+dx*n-dz*d,y,a.getZ()+dz*n+dx*d);
+				if(sampled.add(pos.asLong())) columns.add(pos);
 			}
 		}
 	}
@@ -138,12 +183,16 @@ final class Site implements Terrain {
 		w.getChunkManager().addTicket(VISIT,chunk,2,chunk);
 	}
 
-	private int available(BlockPos pos) {
+	private int available(BlockPos pos,boolean optional) {
 		var chunk=new ChunkPos(pos);
 		if (explored.contains(chunk.toLong()) || actor.getChunkFilter().isWithinDistance(chunk) && loaded(world,pos)) seen.add(chunk.toLong());
 		if (!seen.contains(chunk.toLong())) return 0;
 		if (loaded(world,pos)) { wait=0; return 1; }
+		// Never hold the server survey queue for speculative detours. Record a
+		// timeout once per chunk, but notice immediately if it later loads.
+		if (optional || timedOut.contains(chunk.toLong())) return 0;
 		if (wait++<60) { request(world,pos); return -1; }
+		timedOut.add(chunk.toLong());
 		wait=0;
 		return 0;
 	}
@@ -152,7 +201,7 @@ final class Site implements Terrain {
 		while (i<columns.size() && budget>0) {
 			BlockPos pos=columns.get(i);
 			long key=BlockPos.asLong(pos.getX(),0,pos.getZ());
-			int state=available(pos);
+			int state=available(pos,i>=optionalStart);
 			if (state<0) return false;
 			if (level==0) budget--;
 			if (state>0 && !surface.containsKey(key)) {
@@ -268,11 +317,18 @@ final class Site implements Terrain {
 			}
 		}
 		need=p.ledger.consumed();
-		for (Filter f:p.plan.filters()) if (!p.filled.containsKey(f.pos().asLong()))
-			KIT.forEach((item,n)->need.merge(item,n,Integer::sum));
+		for (Filter f:p.plan.filters()) {
+			long key=f.pos().asLong();
+			filterLabels.put(key,f.label());
+			if (!f.label().equals(p.filled.get(key))) KIT.forEach((item,n)->need.merge(item,n,Integer::sum));
+		}
 	}
 
+	boolean changed() { return changed; }
+
 	private void publish() {
+		changed=!keep.equals(p.keep) || !blocked.equals(p.blocked) || !unknown.equals(p.unknown)
+			|| !underwater.equals(p.underwater) || !problems.equals(p.problems);
 		if (p.before==null) p.previous=p.need;
 		p.need=need;
 		p.keep=keep;
@@ -291,7 +347,7 @@ final class Site implements Terrain {
 			Cell cell=i<cells.size()?cells.get(i):null;
 			BlockPos pos=cell==null?p.plan.supports().get(i-cells.size()):cell.pos();
 			long key=pos.asLong();
-			int available=available(pos);
+			int available=available(pos,false);
 			if (available<0) return false;
 			int index=i++;
 			if (!permit(config,world,actor,p.dimension,pos)) {
@@ -340,7 +396,17 @@ final class Site implements Terrain {
 				if (collision==null) collision="工程占地或净空重叠 "+pos.toShortString()+"，请调整线路或使用兼容接口";
 				problem(pos,"工程占地或净空重叠，请调整线路或使用兼容接口");
 			}
-			if (matches(cell,old) || index<p.cursor && Construction.intact(world,p,cell,old)) {
+			String label=filterLabels.get(key);
+			if (label!=null) {
+				boolean recorded=label.equals(p.filled.get(key));
+				var hopper=world.getBlockEntity(pos) instanceof HopperBlockEntity h?h:null;
+				if (recorded ? hopper==null || !Construction.working(hopper,label) : hopper!=null && !hopper.isEmpty()) {
+					blocked.add(key);
+					problem(pos,recorded?"已记账识别漏斗与装填记录不符，请核对现场":"识别漏斗内有物品，保留现场，请人工核对");
+					continue;
+				}
+			}
+			if (Construction.reusable(world,p,cell,old) || index<p.cursor && Construction.intact(world,p,cell,old)) {
 				if (!old.isAir()) keep.add(key);
 			} else {
 				if (index>=p.cursor && !p.pending.contains(key)) cost(need,cell.state());

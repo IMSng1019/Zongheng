@@ -63,6 +63,7 @@ final class Span {
 				if (gap(p) != bridge || tunnel(p, dir) != rock) break;
 				j++;
 			}
+			out.section = bridge ? Layout.Section.BRIDGE : rock ? Layout.Section.TUNNEL : Layout.Section.ROAD;
 			if (bridge) {
 				bridge(start, dir, j - i);
 				if (i == 0 && first) suggest(start, dir.getOpposite(), true);
@@ -70,6 +71,7 @@ final class Span {
 				if (i > 0) bank(start.offset(dir, -1), dir);
 				if (j < count) bank(at.offset(dir, j), dir);
 			} else road(start, dir, j - i, rock);
+			out.section = Layout.Section.ROAD;
 			i = j;
 		}
 	}
@@ -336,8 +338,12 @@ final class Span {
 				out.error(p, "坡道截面与禁切区相交，请按原件长度铺设");
 				return;
 			}
+			boolean lined = slope.piece.t.kind() == Kind.SLOPE_TUNNEL;
+			boolean needsShell = tunnel(p, ascending) && !lined;
+			if (needsShell || lined) out.section = Layout.Section.TUNNEL;
 			slope.place(out, slice, p, ascending, !intact, false, intact ? original : slope.source(p,ascending,slice,1));
-			if (tunnel(p, ascending) && slope.piece.t.kind() != Kind.SLOPE_TUNNEL) shell(p, ascending, slope, slice);
+			if (needsShell) shell(p, ascending, slope, slice);
+			out.section = Layout.Section.ROAD;
 			levels.put(p.withY(start.getY()), p);
 			if (!intact && (i + 1) % pitch == 0) height++;
 		}
@@ -348,7 +354,11 @@ final class Span {
 			BlockPos p = low.offset(ascending, i);
 			levels.putIfAbsent(p.withY(start.getY()), i < offset ? p : p.up(rise));
 		}
-		if (gap(high) && !gap(low)) bank(low, ascending);
+		if (gap(high) && !gap(low)) {
+			out.section = Layout.Section.BRIDGE;
+			bank(low, ascending);
+			out.section = Layout.Section.ROAD;
+		}
 	}
 
 	private int slopeClearance(Profile profile, BlockPos low, Direction dir, int length, int rise) {

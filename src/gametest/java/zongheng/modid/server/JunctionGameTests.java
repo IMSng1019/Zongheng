@@ -156,7 +156,7 @@ public final class JunctionGameTests implements FabricGameTest {
 		});
 	}
 
-	private static Plan assemble(TestContext context, BlockPos center, BlockRotation rotation) {
+	static Plan assemble(TestContext context, BlockPos center, BlockRotation rotation) {
 		ServerWorld w = context.getWorld();
 		List<Point> points = List.of(new Point(center.north(20), false, true, ""),
 				new Point(center, false, true, "南湖"), new Point(center.south(20), false, true, ""));
@@ -184,7 +184,7 @@ public final class JunctionGameTests implements FabricGameTest {
 		return plan;
 	}
 
-	private static ChestMinecartEntity trial(TestContext context, BlockPos center, Direction entrance, String label, List<String> failures, int begin, int deadline) {
+	static ChestMinecartEntity trial(TestContext context, BlockPos center, Direction entrance, String label, List<String> failures, int begin, int deadline) {
 		Direction in = entrance.getOpposite();
 		Direction expected = switch (label) {
 			case "南湖左转" -> in.rotateYCounterclockwise();

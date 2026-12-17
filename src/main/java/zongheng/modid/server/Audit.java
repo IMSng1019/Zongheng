@@ -1,6 +1,5 @@
 package zongheng.modid.server;
 
-import net.minecraft.block.AbstractRailBlock;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.HopperBlockEntity;
 import net.minecraft.server.world.ServerWorld;
@@ -60,14 +59,11 @@ final class Audit {
 		return true;
 	}
 
-	private static Result check(ServerWorld world, Project p, Cell cell, BlockPos pos) {
+	static Result check(ServerWorld world, Project p, Cell cell, BlockPos pos) {
 		if (!Site.loaded(world, pos)) return Result.UNKNOWN;
 		var actual = world.getBlockState(pos);
 		if (cell == null) return actual.isSolidBlock(world, pos) ? Result.OK : Result.FOUNDATION;
 		boolean intact = Construction.intact(world, p, cell, actual);
-		// Live switch rails may legitimately change curvature.
-		if (!intact && actual.getBlock() instanceof AbstractRailBlock && actual.isOf(cell.state().getBlock()) &&
-				p.plan.junctions().stream().anyMatch(c -> c.getY() == pos.getY() && c.getSquaredDistance(pos) <= 8)) intact = true;
 		long key = pos.asLong();
 		String label = p.filled.get(key);
 		if (label != null && (!intact || !(world.getBlockEntity(pos) instanceof HopperBlockEntity hopper) ||

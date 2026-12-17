@@ -21,7 +21,8 @@ final class Workshop extends ToolScreen {
 	private List<Template> pieces = List.of();
 	private Blueprint scene;
 	private String name;
-	private int index;
+	private static final int PER_PAGE=12;
+	private int index, piecesPage, issuePage;
 	private final Clip clip = new Clip();
 	private boolean uploading, modified, moved, second, clearance;
 	private int pressed = -1, depth, previewSequence;
@@ -77,6 +78,8 @@ final class Workshop extends ToolScreen {
 
 	private void select(int i) {
 		index = Math.max(0, Math.min(i,pieces.size()-1));
+		piecesPage=index/PER_PAGE;
+		issuePage=0;
 		scene = pieces.isEmpty() ? null : new Blueprint(pieces.get(index));
 		clip.reset();
 		hits = List.of();
@@ -280,8 +283,12 @@ final class Workshop extends ToolScreen {
 			});
 			clip.rows(this);
 			if (editable && !busy && !uploading) corrections(t);
-			label("全部样板",TEAL);
-			for (int i=0;i<pieces.size();i++) {
+			int pages=(pieces.size()+PER_PAGE-1)/PER_PAGE;
+			label("全部样板 · "+(piecesPage+1)+" / "+pages,TEAL);
+			if (pages>1) pair("上一页",()->piecesPage=(piecesPage+pages-1)%pages,
+				"下一页",()->piecesPage=(piecesPage+1)%pages);
+			int first=piecesPage*PER_PAGE;
+			for (int i=first;i<Math.min(first+PER_PAGE,pieces.size());i++) {
 				int n=i;
 				row((i+1)+" · "+pieces.get(i).name(),i==index,() -> select(n));
 			}
@@ -339,7 +346,12 @@ final class Workshop extends ToolScreen {
 			pair("南北两侧",()->slice(2),"东西两侧",()->slice(0));
 			if (!hits.isEmpty()) paragraph(hits.get(depth).source()+" · "+hits.get(depth).state(),TEAL);
 		}
-		for (Issue issue:trial.issues()) {
+		int pageCount=(trial.issues().size()+PER_PAGE-1)/PER_PAGE;
+		if (pageCount>1) {
+			label("试拼问题 · "+(issuePage+1)+" / "+pageCount,GOLD);
+			pair("上一页",()->issuePage=(issuePage+pageCount-1)%pageCount,"下一页",()->issuePage=(issuePage+1)%pageCount);
+		}
+		for (Issue issue:trial.issues().stream().skip((long)issuePage*PER_PAGE).limit(PER_PAGE).toList()) {
 			row((issue.blocking()?"阻断 ":"提示 ")+xyz(issue.pos()),()->{
 				focus=issue.pos();hits=List.of();clip.reset();cam.focus(focus);cam.zoom=13;fit=false;scroll=0;
 			});
