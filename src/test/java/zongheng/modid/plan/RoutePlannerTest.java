@@ -447,4 +447,31 @@ class RoutePlannerTest {
 				point(0,0),point(0,7)),set,ground,10000));
 		assertTrue(mandatory.values().stream().allMatch(c -> c.source().startsWith("加厚 · ")));
 	}
+
+	@Test void segmentCannotSilentlyFallBackToBasePreset() {
+		var route=draft(5,Map.of("@segment.1","missing"),point(0,0),point(0,24),point(0,48));
+		assertThrows(IllegalArgumentException.class,()->plan(PLAIN,route));
+	}
+
+	@Test void consecutiveStraightLegsCanUseDifferentPresets() {
+		var route=draft(5,Map.of("@segment.1","local"),point(0,0),point(0,24),point(0,48));
+		var local=defaults.stream().filter(t->t.width()==5 && t.kind()==Kind.STRAIGHT)
+			.map(t->new Template("试验冰道",t.kind(),t.width(),t.sizeX(),t.sizeY(),t.sizeZ(),t.blocks(),
+				t.ports(),t.machine(),t.protectedCut(),t.repeat(),t.notes(),t.locks(),t.stops(),t.problem(),t.iceLift())).toList();
+		var planned=RoutePlanner.plan(route,Map.of("default",defaults,"local",local),PLAIN,5000);
+		var cells=valid(planned);
+		assertEquals(49,planned.centers().size());
+		for (int z=0;z<=48;z++) {
+			var cell=cells.get(new BlockPos(0,64,z));
+			assertTrue(cell.state().isOf(Blocks.BLUE_ICE));
+			assertEquals(z>24,cell.source().contains("试验冰道"),cell::source);
+		}
+	}
+
+	@Test void invalidPresetAssignmentRejected() {
+		for (String key:List.of("@segment.-1","@segment.1","@segment.00","@segment.zz")) {
+			var route=draft(5,Map.of(key,"local"),point(0,0),point(0,8));
+			assertThrows(IllegalArgumentException.class,route::presets);
+		}
+	}
 }

@@ -17,6 +17,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import zongheng.modid.Model.*;
+import zongheng.modid.mixin.HopperCooldownAccessor;
 import zongheng.modid.plan.StateRotation;
 
 import java.util.*;
@@ -30,11 +31,15 @@ final class JunctionControl {
 	private static final Map<Project, List<JunctionControl>> ACTIVE = new WeakHashMap<>();
 	private static final List<Direction> SIDES = List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST);
 	private static final int FLAGS = Block.NOTIFY_LISTENERS | Block.FORCE_STATE | Block.SKIP_DROPS;
+	// Leave room for a second cart behind the last powered approach
+	// block, between the filters (radii 10..12) and detector rail (5).
+	private static final int GATE = 6;
+	private static final int FOLLOWING_GATE = 8;
 
 	private final BlockPos center;
 	private final Map<BlockPos, String> filters = new HashMap<>();
-	private final Map<UUID, Trip> trips = new LinkedHashMap<>();
-	private Trip locked;
+	private final Map<UUID, Trip> trips = new HashMap<>();
+	private final Set<Trip> queue = new LinkedHashSet<>();
 
 	static void tick(MinecraftServer server, Store store) {
 		for (var candidate : store.data.projects.values()) {
@@ -63,30 +68,53 @@ final class JunctionControl {
 	void tick(ServerWorld world) {
 		List<ChestMinecartEntity> nearby = world.getEntitiesByClass(ChestMinecartEntity.class,
 				new Box(center).expand(17, .5, 17), ChestMinecartEntity::isAlive);
-		Set<UUID> active = new HashSet<>();
+		Set<Trip> active = new HashSet<>();
 		for (var cart : nearby) {
 			BlockPos p = cart.getBlockPos().subtract(center);
 			int distance = Math.max(Math.abs(p.getX()), Math.abs(p.getZ()));
 			UUID id = cart.getUuid();
 			Trip trip = trips.get(id);
-			if (trip == null && distance >= 10) {
+			if (trip == null && distance >= GATE) {
 				for (Direction entrance : SIDES) {
 					if (!p.equals(BlockPos.ORIGIN.offset(entrance, distance).offset(entrance.rotateYCounterclockwise()))) continue;
+					if (approachSpeed(cart, entrance) <= 0) continue;
 					trip = new Trip(entrance, cart);
 					trips.put(id, trip);
 					break;
 				}
 			}
 			if (trip == null) continue;
-			active.add(id);
-			if (distance >= 7) trip.observe(world, cart);
-			if (distance <= 6) {
-				if (locked == null) locked = trip;
-				if (locked == trip) trip.switches(world);
-			} else if (locked == trip) locked = null;
+			active.add(trip);
+			if (trip.departed) continue;
+			if (distance > GATE) {
+				if (queue.remove(trip)) trip.departed = true;
+				else if (distance <= FOLLOWING_GATE) {
+					if (occupied(trip.entrance)) trip.waitAtGate(cart);
+					else trip.release(cart);
+				} else if (distance <= 13) trip.observe(world, cart);
+				continue;
+			}
+			queue.add(trip);
+			if (queue.iterator().next() != trip) {
+				trip.waitAtGate(cart);
+				continue;
+			}
+			trip.release(cart);
+			trip.guardReturn(world, cart.getBlockPos());
+			trip.switches(world);
 		}
-		trips.keySet().retainAll(active);
-		if (locked != null && !trips.containsValue(locked)) locked = null;
+		trips.values().retainAll(active);
+		queue.retainAll(active);
+	}
+
+	private boolean occupied(Direction entrance) {
+		for (var trip : queue) if (trip.entrance == entrance) return true;
+		return false;
+	}
+
+	private static double approachSpeed(ChestMinecartEntity cart, Direction entrance) {
+		var v = cart.getVelocity();
+		return -(v.x * entrance.getOffsetX() + v.z * entrance.getOffsetZ());
 	}
 
 	private final class Trip {
@@ -95,6 +123,8 @@ final class JunctionControl {
 		final BlockPos[] detectors = new BlockPos[3];
 		final int[] onboard = new int[3];
 		int choice = -1;
+		double heldSpeed;
+		boolean departed;
 
 		Trip(Direction entrance, ChestMinecartEntity cart) {
 			this.entrance = entrance;
@@ -104,6 +134,31 @@ final class JunctionControl {
 				detectors[i] = sensor;
 				if (filters.containsKey(sensor)) onboard[i] = count(cart, Construction.tag(filters.get(sensor), 1));
 			}
+		}
+
+		void waitAtGate(ChestMinecartEntity cart) {
+			if (heldSpeed == 0) heldSpeed = Math.min(.4, Math.max(0, approachSpeed(cart, entrance)));
+			cart.setVelocity(0, cart.getVelocity().y, 0);
+		}
+
+		void release(ChestMinecartEntity cart) {
+			if (heldSpeed == 0) return;
+			Direction in = entrance.getOpposite();
+			cart.setVelocity(in.getOffsetX() * heldSpeed, cart.getVelocity().y, in.getOffsetZ() * heldSpeed);
+			heldSpeed = 0;
+		}
+
+		void guardReturn(ServerWorld world, BlockPos cart) {
+			// The assisted cart already has its own card. A spare from a
+			// previous cycle must not be pushed into it by the return hopper.
+			BlockPos output = center.offset(entrance, 4);
+			BlockPos track = output.offset(entrance.rotateYCounterclockwise());
+			if (!cart.equals(track) && !cart.equals(track.offset(entrance)) && !cart.equals(track.offset(entrance.getOpposite()))) return;
+			if (!Site.loaded(world, output) || !(world.getBlockEntity(output) instanceof HopperBlockEntity hopper)) return;
+			var access = (HopperCooldownAccessor) hopper;
+			// Vanilla decrements the timer before attempting a transfer. Defer
+			// just the next tick without shortening any existing cooldown.
+			if (access.zongheng$getCooldown() < 2) access.zongheng$setCooldown(2);
 		}
 
 		void observe(ServerWorld world, ChestMinecartEntity cart) {

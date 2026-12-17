@@ -329,13 +329,16 @@ final class Blueprint {
 	void project(WorldRenderContext context,boolean clearance,Clip clip) {
 		if (view==null || context.consumers()==null ||
 			!context.world().getRegistryKey().getValue().toString().equals(view.info().dimension())) return;
-		var eye=context.camera().getPos();
+		ghosts.draw(context,view,nearby(context.camera().getPos()),clearance,clip,done);
+	}
+
+	List<List<Cell>> nearby(net.minecraft.util.math.Vec3d eye) {
 		int cx=(int)Math.floor(eye.x/16),cz=(int)Math.floor(eye.z/16);
 		List<List<Cell>> nearby=new ArrayList<>();
 		for (int x=cx-3;x<=cx+3;x++) for (int z=cz-3;z<=cz+3;z++) {
 			var group=chunks.get(ChunkPos.toLong(x,z));
 			if (group!=null) nearby.add(group);
 		}
-		ghosts.draw(context,view,nearby,clearance,clip,done);
+		return nearby;
 	}
 }

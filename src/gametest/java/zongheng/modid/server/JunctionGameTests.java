@@ -15,6 +15,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import zongheng.modid.Model.*;
 import zongheng.modid.Zongheng;
+import zongheng.modid.mixin.HopperCooldownAccessor;
 import zongheng.modid.plan.RoutePlanner;
 import zongheng.modid.plan.StateRotation;
 import zongheng.modid.template.Material;
@@ -22,7 +23,7 @@ import zongheng.modid.template.Templates;
 
 import java.util.*;
 
-/** Four independent copies at separate elevations, one approaching cart per copy. */
+/** Four independent copies at separate elevations, one per rotation. */
 public final class JunctionGameTests implements FabricGameTest {
 	private static final List<Direction> ENTRANCES = List.of(Direction.NORTH, Direction.EAST, Direction.SOUTH, Direction.WEST);
 	private static final List<String> LABELS = List.of("", "南湖直行", "南湖左转", "南湖右转", "西湖左转");
@@ -30,8 +31,17 @@ public final class JunctionGameTests implements FabricGameTest {
 
 	@GameTest(templateName = EMPTY_STRUCTURE, tickLimit = 3550, batchId = "zongheng_junction")
 	public void checkEveryEntranceAndDestination(TestContext context) {
+		runTrials(context, false);
+	}
+
+	@GameTest(templateName = EMPTY_STRUCTURE, tickLimit = 4200, batchId = "zongheng_junction_traffic")
+	public void checkConcurrentTraffic(TestContext context) {
+		runTrials(context, true);
+	}
+
+	private static void runTrials(TestContext context, boolean traffic) {
 		ServerWorld world = context.getWorld();
-		BlockPos origin = context.getAbsolutePos(new BlockPos(4, 0, 4)).withY(112);
+		BlockPos origin = context.getAbsolutePos(new BlockPos(4, 0, 4)).withY(traffic ? 184 : 112);
 		List<String> failures = new ArrayList<>();
 		Set<net.minecraft.util.math.ChunkPos> chunks = new HashSet<>();
 		for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++) {
@@ -64,16 +74,20 @@ public final class JunctionGameTests implements FabricGameTest {
 				Zongheng.LOGGER.info("GameTest {} 稳定识别漏斗 {}/12", rotation, settled);
 				if (settled != 12) failures.add(rotation + " 稳定识别漏斗 " + settled + "/12");
 			});
-			int start = 870;
-			for (var entrance : ENTRANCES) {
-				for (String label : LABELS) {
-					trial(context, center, entrance, label, failures, start);
-					start += 110;
+			if (traffic) {
+				traffic(context, center, failures, i == 0);
+			} else {
+				int start = 870;
+				for (var entrance : ENTRANCES) {
+					for (String label : LABELS) {
+						trial(context, center, entrance, label, failures, start, 105);
+						start += 110;
+					}
 				}
+				trial(context, center, Direction.WEST, "南湖左转", failures, start, 105);
+				trial(context, center, Direction.WEST, "南湖右转", failures, start + 55, 105);
 			}
-			trial(context, center, Direction.WEST, "南湖左转", failures, start);
-			trial(context, center, Direction.WEST, "南湖右转", failures, start + 55);
-			context.runAtTick(3300, () -> {
+			context.runAtTick(traffic ? 4060 : 3300, () -> {
 				for (var f : plan.filters()) {
 					if (!(world.getBlockEntity(f.pos()) instanceof HopperBlockEntity hopper) || !Construction.settled(hopper, f.label())) {
 						failures.add("通车后未复位 " + f.pos().toShortString());
@@ -81,10 +95,64 @@ public final class JunctionGameTests implements FabricGameTest {
 				}
 			});
 		}
-		context.runAtTick(3400, () -> {
+		context.runAtTick(traffic ? 4110 : 3400, () -> {
 			for (var chunk : chunks) world.setChunkForced(chunk.x, chunk.z, false);
 			context.assertTrue(failures.isEmpty(), failures.toString());
 			context.complete();
+		});
+	}
+
+	private static void traffic(TestContext context, BlockPos center, List<String> failures, boolean blockLane) {
+		int start = 870;
+		for (int a = 0; a < ENTRANCES.size(); a++) {
+			for (int b = a + 1; b < ENTRANCES.size(); b++) {
+				for (int gap : List.of(0, 12)) {
+					trial(context, center, ENTRANCES.get(a), "南湖左转", failures, start, 165);
+					trial(context, center, ENTRANCES.get(b), "南湖右转", failures, start + gap, 165);
+					start += 190;
+				}
+			}
+		}
+		for (int i = 0; i < ENTRANCES.size(); i++) {
+			trial(context, center, ENTRANCES.get(i), LABELS.get(i), failures, start, 275);
+		}
+		// A leftover card in the physical return hopper must stay there when
+		// the next assisted cart has no card to retrieve.
+		BlockPos output = center.south(4);
+		ItemStack spare = Construction.tag("南湖左转", 1);
+		context.runAtTick(start + 295, () -> {
+			var hopper = (HopperBlockEntity) context.getWorld().getBlockEntity(output);
+			context.assertTrue(hopper != null && hopper.getStack(4).isEmpty(), "回牌漏斗异常");
+			hopper.setStack(4, spare.copy());
+			hopper.markDirty();
+		});
+		trial(context, center, Direction.SOUTH, "", failures, start + 300, 105);
+		context.runAtTick(start + 410, () -> {
+			var hopper = (HopperBlockEntity) context.getWorld().getBlockEntity(output);
+			if (hopper == null || !ItemStack.areEqual(hopper.getStack(4), spare)) failures.add("余牌被取走 " + output.toShortString());
+			else if (((HopperCooldownAccessor) hopper).zongheng$getCooldown() > 0) failures.add("回牌未恢复 " + output.toShortString());
+		});
+		// The second westbound approach must not push the first waiting
+		// cart onto occupied switches, even with another entrance in use.
+		trial(context, center, Direction.NORTH, "南湖左转", failures, start + 440, 200);
+		trial(context, center, Direction.EAST, "南湖右转", failures, start + 448, 200);
+		trial(context, center, Direction.EAST, "南湖左转", failures, start + 460, 200);
+
+		// Stop a cart in only one of the four junctions. The other three
+		// must finish before the test removes the blockage.
+		int jam = start + 680;
+		var next = trial(context, center, Direction.EAST, "南湖右转", failures, jam, blockLane ? 190 : 105);
+		if (!blockLane) return;
+		BlockPos entry = center.north(7).west();
+		var blocker = new ChestMinecartEntity(context.getWorld(), entry.getX() + .5, entry.getY() + .125, entry.getZ() + .5);
+		blocker.setVelocity(0, 0, .35);
+		context.runAtTick(jam, () -> context.assertTrue(context.getWorld().spawnEntity(blocker), "无法生成占用路口的车"));
+		for (int t = 5; t < 120; t++) context.runAtTick(jam + t, () -> blocker.setVelocity(0, 0, 0));
+		context.runAtTick(jam + 120, () -> {
+			if (!next.isAlive() || !next.getBlockPos().equals(center.east(6).north())) {
+				failures.add("入口等候异常 " + next.getBlockPos().toShortString());
+			}
+			blocker.discard();
 		});
 	}
 
@@ -116,7 +184,7 @@ public final class JunctionGameTests implements FabricGameTest {
 		return plan;
 	}
 
-	private static void trial(TestContext context, BlockPos center, Direction entrance, String label, List<String> failures, int begin) {
+	private static ChestMinecartEntity trial(TestContext context, BlockPos center, Direction entrance, String label, List<String> failures, int begin, int deadline) {
 		Direction in = entrance.getOpposite();
 		Direction expected = switch (label) {
 			case "南湖左转" -> in.rotateYCounterclockwise();
@@ -126,31 +194,38 @@ public final class JunctionGameTests implements FabricGameTest {
 		BlockPos start = center.offset(entrance, 18).offset(in.rotateYClockwise());
 		var w = context.getWorld();
 		ChestMinecartEntity cart = new ChestMinecartEntity(w, start.getX() + .5, start.getY() + .125, start.getZ() + .5);
+		UUID id = cart.getUuid();
 		if (!label.isEmpty()) cart.setStack(0, Construction.tag(label, 1));
 		cart.setStack(2, new ItemStack(Items.STONE_BUTTON, 20));
 		cart.setStack(10, new ItemStack(Items.DIAMOND, 4));
 		cart.setVelocity(in.getOffsetX() * .35, 0, in.getOffsetZ() * .35);
 		boolean[] checked = {false};
 		context.runAtTick(begin, () -> context.assertTrue(w.spawnEntity(cart), "无法生成测试矿车"));
-		context.runAtTick(begin + 106, () -> context.assertTrue(checked[0], "矿车异常消失 " + entrance + label));
-		for (int tick = 52; tick <= 105; tick++) {
+		context.runAtTick(begin + deadline + 1, () -> context.assertTrue(checked[0], "矿车异常消失 " + entrance + label));
+		for (int tick = 52; tick <= deadline; tick++) {
 			final int elapsed = tick;
 			context.runAtTick(begin + tick, () -> {
 				if (!cart.isAlive()) return;
 				BlockPos offset = cart.getBlockPos().subtract(center);
 				boolean passed = Math.max(Math.abs(offset.getX()), Math.abs(offset.getZ())) >= 14;
-				if (!passed && elapsed < 105) return;
+				if (!passed && elapsed < deadline) return;
 				boolean returned = label.isEmpty() ? cart.count(Items.NAME_TAG) == 0 :
 						cart.count(Items.NAME_TAG) == 1 && cart.containsAny(s -> ItemStack.areEqual(s, Construction.tag(label, 1)));
 				boolean cargo = cart.count(Items.DIAMOND) == 4 && cart.count(Items.STONE_BUTTON) == 20;
 				boolean correct = offset.equals(BlockPos.ORIGIN.offset(expected, 14).offset(expected.rotateYClockwise()));
 				checked[0] = true;
+				List<String> tags = new ArrayList<>();
+				for (int slot = 0; slot < cart.size(); slot++) {
+					var stack = cart.getStack(slot);
+					if (stack.isOf(Items.NAME_TAG)) tags.add(stack.getName().getString() + "×" + stack.getCount());
+				}
 				String observation = center.getY() + " " + entrance + " " + (label.isEmpty() ? "无牌" : label) + " → " + offset.toShortString() +
-						" 预期 " + expected + " 牌 " + returned + " 货 " + cargo;
+						" 预期 " + expected + " 牌 " + tags + " 货 " + cargo + " 发车 " + begin + " 用时 " + elapsed;
 				Zongheng.LOGGER.info("GameTest {}", observation);
-				if (!correct || !returned || !cargo) failures.add(observation);
+				if (!id.equals(cart.getUuid()) || !correct || !returned || !cargo) failures.add(observation);
 				cart.discard();
 			});
 		}
+		return cart;
 	}
 }

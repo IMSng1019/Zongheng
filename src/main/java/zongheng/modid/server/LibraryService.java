@@ -30,13 +30,19 @@ final class LibraryService {
 
 	private boolean mayRead(Store.Library p,UUID user,boolean op) {
 		return p.published || p.owner.equals(user) || op && (p.pending || store.data.projects.values().stream()
-			.anyMatch(project->project.stage!=Stage.DRAFT && project.draft.preset().equals(p.id)));
+			.anyMatch(project->project.reviewed() && project.draft.presets().contains(p.id)));
 	}
 
 	Store.Upload get(String id,UUID user,boolean op) {
 		var p=all.get(id);
 		ensure(p!=null && mayRead(p,user,op),"没有此预设的访问权限");
 		return store.read(id+".preset",Store.Upload.class);
+	}
+
+	Map<String,List<Template>> resolve(Draft draft,UUID owner) {
+		Map<String,List<Template>> versions=new LinkedHashMap<>();
+		for (String id:draft.presets()) versions.put(id,use(id,owner));
+		return Map.copyOf(versions);
 	}
 
 	boolean isPublic(String id) {

@@ -36,13 +36,18 @@ public final class ZonghengClient implements ClientModInitializer {
 				if (editor != null && client.getNetworkHandler() == network) editor.receive(reply);
 			})));
 		ClientPlayConnectionEvents.DISCONNECT.register((handler,client) -> {
+			if (editor!=null) editor.flush();
 			editor = null;
 			inbox = new Wire.Inbox();
 		});
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
 			if (client.player == null || client.world == null) return;
 			String dimension = client.world.getRegistryKey().getValue().toString();
-			if (editor != null && !dimension.equals(editor.dimension)) editor = null;
+			if (editor != null && !dimension.equals(editor.dimension)) {
+				editor.flush();
+				if (client.currentScreen==editor) client.setScreen(null);
+				editor = null;
+			}
 			if (editor!=null) editor.expire();
 			while (open.wasPressed()) {
 				if (!ClientPlayNetworking.canSend(Wire.ID)) {

@@ -14,6 +14,27 @@ final class ElevationChart {
 	private int left,right,top,bottom,low,high;
 	private int[] xs=new int[0];
 	private int pickedLow,pickedHigh;
+	private double start,span=1;
+	private long[] offsets=new long[0];
+
+	void reset() { start=0; span=1; }
+
+	void zoom(double x,double amount) {
+		double fraction=Math.max(0,Math.min(1,(x-left)/(right-left)));
+		double center=start+fraction*span;
+		span=Math.max(1.0/128,Math.min(1,span/Math.pow(1.5,amount)));
+		start=Math.max(0,Math.min(1-span,center-fraction*span));
+	}
+
+	int distanceAt(double x,int count) {
+		double fraction=start+span*(x-left)/(right-left);
+		return Math.max(0,Math.min(count-1,(int)Math.round(fraction*(count-1))));
+	}
+
+	int legAt(int distance) {
+		for (int i=1;i<offsets.length;i++) if (distance>offsets[i-1] && distance<offsets[i]) return i-1;
+		return -1;
+	}
 	private final MapCamera pen=new MapCamera();
 	private Plan last;
 	private final Set<Long> tunnel=new HashSet<>(),bridges=new HashSet<>(),station=new HashSet<>(),errors=new HashSet<>();
@@ -60,7 +81,9 @@ final class ElevationChart {
 		for (Issue issue:plan.issues()) if (issue.blocking() && issue.pos()!=null) errors.add(column(issue.pos()));
 	}
 
-	void draw(ToolScreen s,List<Point> points,View view,int selected) {
+	void draw(ToolScreen s,RouteDraft draft,View view) {
+		var points=draft.points;
+		int selected=draft.selected;
 		int count=points.size();
 		if (xs.length!=count) xs=new int[count];
 		left=34;
@@ -78,33 +101,34 @@ final class ElevationChart {
 		index(plan);
 		List<BlockPos> route=plan==null ? List.of() : plan.centers();
 		long distance=0;
-		long[] offsets=new long[count];
+		offsets=new long[count];
 		low=high=points.get(0).pos().getY();
 		for (int i=0;i<count;i++) {
 			var p=points.get(i).pos();
 			low=Math.min(low,p.getY());
 			high=Math.max(high,p.getY());
 			if (i>0) {
-				var prev=points.get(i-1).pos();
-				distance+=Math.abs(p.getX()-prev.getX())+Math.abs(p.getZ()-prev.getZ());
+				distance+=RouteDraft.length(points.get(i-1),points.get(i));
 			}
 			offsets[i]=distance;
 		}
 		int margin=Math.max(6,(high-low)/4);
 		low-=margin;
 		high+=margin;
-		for (int i=0;i<count;i++) xs[i]=left+(int)((right-left)*offsets[i]/Math.max(1,distance));
+		for (int i=0;i<count;i++) xs[i]=left+(int)((right-left)*(offsets[i]/(double)Math.max(1,distance)-start)/span);
 		for (int y:new int[]{low,(low+high)/2,high}) {
 			int py=lineY(y);
 			s.text(Integer.toString(y),6,py-4,MUTED);
 			g.fill(left,py,right,py+1,0x554d777c);
 		}
-		s.text(s.shorten("纵断面 · "+distance+" 格  "+(route.isEmpty()?"试算":"青路线  金桥  紫隧  绿站"),s.mapW-16),9,top-13,WHITE);
+		s.text(s.shorten("纵断面 · "+Math.round(start*distance)+"–"+Math.round((start+span)*distance)+" 格  "+
+			(route.isEmpty()?"试算":"青线路  金桥  紫隧  绿站"),s.mapW-16),9,top-13,WHITE);
+		g.enableScissor(left-3,top-4,right+4,bottom+4);
 		var world=MinecraftClient.getInstance().world;
 		if (!route.isEmpty()) {
 			int lastY=-1;
 			for (int x=left;x<=right;x++) {
-				int n=(int)Math.round((double)(x-left)*(route.size()-1)/(right-left));
+				int n=distanceAt(x,route.size());
 				BlockPos p=route.get(n);
 				int y=lineY(p.getY());
 				long key=column(p);
@@ -117,7 +141,13 @@ final class ElevationChart {
 						bridges.contains(key) ? GOLD : tunnel.contains(key) ? Blueprint.AUTO : TEAL;
 				g.fill(x,lastY<0 ? y : Math.min(y,lastY),x+1,Math.max(y,lastY)+2,color);
 				if (errors.contains(key)) g.fill(x,top,x+1,bottom,RED);
-				if (x==s.mx && contains(x,s.my)) s.hint="里程 "+n+" 格 · "+p.toShortString()+" · 拖动控制点调整高度";
+				if (x==s.mx && contains(x,s.my)) {
+					g.fill(x,top,x+1,bottom,WHITE);
+					int begin=Math.max(0,n-4),end=Math.min(route.size()-1,n+4);
+					int rise=route.get(end).getY()-route.get(begin).getY();
+					s.hint=n+" 格 · "+p.toShortString()+" · 坡度 "+Math.round(100.0*rise/Math.max(1,end-begin))+
+						"% · 滚轮缩放，右键复位，Shift 插点";
+				}
 				lastY=y;
 			}
 		} else for (int i=1;i<count;i++)
@@ -126,8 +156,9 @@ final class ElevationChart {
 			var p=points.get(i);
 			int x=xs[i],y=lineY(p.pos().getY());
 			g.fill(x-3,y-3,x+4,y+4,INK);
-			g.fill(x-2,y-2,x+3,y+3,i==selected ? GOLD : p.station() ? Blueprint.KEEP : WHITE);
+			g.fill(x-2,y-2,x+3,y+3,draft.includes(i) ? GOLD : p.station() ? Blueprint.KEEP : WHITE);
 		}
+		g.disableScissor();
 		if (selected>=0 && selected<count)
 			s.text("点 "+(selected+1)+" · "+offsets[selected]+" 格 · Y "+points.get(selected).pos().getY(),left,bottom+3,GOLD);
 	}

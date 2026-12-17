@@ -11,12 +11,15 @@ import zongheng.modid.template.*;
 
 import java.util.*;
 
-/** Plans against exactly one immutable template version and one terrain snapshot. */
+/** Plans against immutable template versions and one shared terrain snapshot. */
 public final class RoutePlanner {
 	private final Draft draft;
 	final Layout out;
 	final int width;
-	private final EnumMap<Kind, List<Piece>> parts = new EnumMap<>(Kind.class);
+	private final Map<String,EnumMap<Kind,List<Piece>>> catalogs = new HashMap<>();
+	private final Map<BlockPos,String> localPresets = new HashMap<>();
+	private EnumMap<Kind,List<Piece>> parts;
+	private final List<String> segments;
 	final String strategy;
 	private final Map<BlockPos, EnumSet<Direction>> links = new LinkedHashMap<>();
 	private final Map<BlockPos, String> names = new HashMap<>();
@@ -37,7 +40,7 @@ public final class RoutePlanner {
 		}
 	}
 
-	private record Leg(BlockPos a, BlockPos b, Direction dir, int run) {}
+	private record Leg(BlockPos a, BlockPos b, Direction dir, int run, String preset) {}
 
 	boolean bridgeAt(BlockPos p) {
 		int ground = out.ground(p);
@@ -46,12 +49,21 @@ public final class RoutePlanner {
 		return width == 0 && ground != Terrain.UNKNOWN && p.getY() - ground >= 10;
 	}
 
-	private RoutePlanner(Draft draft, List<Template> templates, Terrain terrain, int maxCells) {
+	private RoutePlanner(Draft draft, Map<String,List<Template>> templates, Terrain terrain, int maxCells, List<String> segments) {
+		this.segments = segments;
 		this.draft = draft;
 		strategy = draft.choices().getOrDefault("@strategy", "ORIGINAL");
 		width = draft.width();
 		if (width != 0 && width != 5 && width != 7) throw new IllegalArgumentException("仅支持双线铁路及 5/7 格冰道");
 		out = new Layout(terrain, maxCells);
+		for (var entry : templates.entrySet()) {
+			parts = new EnumMap<>(Kind.class);
+			catalogs.put(entry.getKey(),parts);
+			populate(entry.getValue());
+		}
+	}
+
+	private void populate(List<Template> templates) {
 		for (Kind kind : Kind.values()) {
 			List<Piece> group = new ArrayList<>();
 			String fixed = draft.choices().getOrDefault(kind.name(), "");
@@ -98,7 +110,14 @@ public final class RoutePlanner {
 	}
 
 	public static Plan plan(Draft draft, List<Template> templates, Terrain terrain, int maxCells) {
-		RoutePlanner initial = new RoutePlanner(draft, templates, terrain, maxCells);
+		return plan(draft, Map.of(draft.preset(),templates), terrain, maxCells);
+	}
+
+	public static Plan plan(Draft draft, Map<String,List<Template>> templates, Terrain terrain, int maxCells) {
+		if (!templates.keySet().containsAll(draft.presets())) throw new IllegalArgumentException("缺少分段套装版本");
+		List<String> segments = new ArrayList<>();
+		for (int i=0; i+1<draft.points().size(); i++) segments.add(draft.segment(i));
+		RoutePlanner initial = new RoutePlanner(draft, templates, terrain, maxCells, segments);
 		Plan base = initial.build();
 		if (initial.extensions.isEmpty()) return base;
 
@@ -110,11 +129,13 @@ public final class RoutePlanner {
 			Issue note = entry.getValue();
 			Point old = points.get(index);
 			if (initial.inserted.contains(index)) {
+				if (index == 0) segments.add(0, segments.get(0));
+				else segments.add(segments.get(segments.size()-1));
 				points.add(index == 0 ? 0 : points.size(), new Point(note.pos(), false, true, ""));
 			} else points.set(index, new Point(note.pos(), old.station(), old.xFirst(), old.junction()));
 		});
 		var proposed = new Draft(draft.title(), draft.preset(), draft.width(), points, draft.choices(), draft.names());
-		Plan extended = new RoutePlanner(proposed, templates, terrain, maxCells).build();
+		Plan extended = new RoutePlanner(proposed, templates, terrain, maxCells, segments).build();
 		List<Issue> issues = new ArrayList<>(initial.extensions.values());
 		issues.addAll(extended.issues());
 		List<Cell> cells = new ArrayList<>(extended.cells().size());
@@ -176,12 +197,13 @@ public final class RoutePlanner {
 				int dx = Math.abs(b.getX() - a.getX()), dz = Math.abs(b.getZ() - a.getZ());
 				int y = (dx >= dz) == p.xFirst() ? b.getY() : a.getY();
 				BlockPos bend = p.xFirst() ? new BlockPos(b.getX(), y, a.getZ()) : new BlockPos(a.getX(), y, b.getZ());
-				addLeg(a, bend);
-				addLeg(bend, b);
-			} else addLeg(a, b);
+				addLeg(a, bend, segments.get(i));
+				addLeg(bend, b, segments.get(i));
+			} else addLeg(a, b, segments.get(i));
 		}
 		for (var pair : links.entrySet()) {
 			BlockPos p = pair.getKey();
+			parts = catalogs.get(localPresets.get(p));
 			var directions = pair.getValue();
 			directions.addAll(out.terrain.connections(p, width));
 			if (names.containsKey(p)) directions.addAll(Piece.SIDES);
@@ -194,9 +216,11 @@ public final class RoutePlanner {
 				fixed(p, directions, bridgeAt(p) ? Kind.BRIDGE_CORNER : Kind.CORNER);
 			}
 		}
-		Span span = new Span(this);
+		var profiles = new HashMap<String,Span>();
 		for (int i = 0; i < legs.size(); i++) {
 			Leg leg = legs.get(i);
+			parts = catalogs.get(leg.preset);
+			Span span = profiles.computeIfAbsent(leg.preset,k -> new Span(this));
 			// A later leg can cross the same X/Z at another height.
 			span.levels.clear();
 			int start = 0, end = leg.run;
@@ -243,7 +267,7 @@ public final class RoutePlanner {
 		return out.finish();
 	}
 
-	private void addLeg(BlockPos a, BlockPos b) {
+	private void addLeg(BlockPos a, BlockPos b, String preset) {
 		long dx = (long)b.getX() - a.getX(), dz = (long)b.getZ() - a.getZ();
 		long run = Math.abs(dx) + Math.abs(dz);
 		if (run == 0) {
@@ -254,14 +278,17 @@ public final class RoutePlanner {
 		length += (int)run;
 		Direction d = dx == 0 ? (dz > 0 ? Direction.SOUTH : Direction.NORTH) : (dx > 0 ? Direction.EAST : Direction.WEST);
 		Leg previous = legs.isEmpty() ? null : legs.get(legs.size() - 1);
-		if (previous != null && previous.dir == d && previous.a.getY() == a.getY() && a.getY() == b.getY()) {
-			legs.set(legs.size() - 1, new Leg(previous.a, b, d, previous.run + (int)run));
-		} else legs.add(new Leg(a, b, d, (int)run));
+		if (previous != null && previous.preset.equals(preset) && previous.dir == d && previous.a.getY() == a.getY() && a.getY() == b.getY()) {
+			legs.set(legs.size() - 1, new Leg(previous.a, b, d, previous.run + (int)run, preset));
+		} else legs.add(new Leg(a, b, d, (int)run, preset));
+		localPresets.put(a, preset);
+		localPresets.putIfAbsent(b, preset);
 		link(a, d);
 		link(b, d.getOpposite());
 		if (a.getY() == b.getY()) {
 			for (int i = 1; i < run; i++) {
 				BlockPos p = a.offset(d, i);
+				localPresets.putIfAbsent(p, preset);
 				link(p, d);
 				link(p, d.getOpposite());
 			}

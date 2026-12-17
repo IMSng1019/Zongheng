@@ -2,7 +2,10 @@ package zongheng.modid.server;
 
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.state.property.Properties;
 import net.minecraft.test.GameTest;
 import net.minecraft.test.TestContext;
 import net.minecraft.util.math.BlockPos;
@@ -12,9 +15,91 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Exercises the real optional API and the same world audit used by live projects. */
 public final class AtpGameTests implements FabricGameTest {
+	private static void setPower(ServerWorld world, Plan plan, boolean on) {
+		for (Cell c : plan.cells()) if (c.state().isOf(Blocks.LEVER))
+			world.setBlockState(c.pos(), c.state().with(Properties.POWERED, on));
+		for (Cell c : plan.cells()) if (c.state().isOf(Blocks.POWERED_RAIL))
+			world.updateNeighbor(c.pos(), world.getBlockState(c.pos().down()).getBlock(), c.pos().down());
+	}
+
+	@GameTest(templateName = EMPTY_STRUCTURE, tickLimit = 120)
+	public void tractionAfterCommissioning(TestContext test) {
+		var world = test.getWorld();
+		var server = world.getServer();
+		var origin = test.getAbsolutePos(new BlockPos(2, 2, 2));
+		var start = new BlockPos((origin.getX() & ~15) + 7, 266, (origin.getZ() & ~15) + 3);
+		var owner = SurvivalGameTests.player(world, "Driver", true, start);
+		var p = new Project();
+		p.draft = new Draft("运营牵引", "default", 0, List.of(new Point(start, false, true, ""),
+				new Point(start.south(8), false, true, "")), Map.of(), Map.of());
+		p.dimension = world.getRegistryKey().getValue().toString();
+		p.owner = owner.getUuid();
+		p.version = 1;
+		p.stage = Stage.LOADED;
+		var plan = Construction.ordered(zongheng.modid.plan.RoutePlanner.plan(p.draft,
+				zongheng.modid.template.Templates.defaults(), (x, z) -> 264, 5000));
+		var rails = plan.cells().stream().filter(c -> c.state().isOf(Blocks.POWERED_RAIL)).toList();
+		test.assertTrue(rails.size() > 2 && plan.issues().stream().noneMatch(Issue::blocking), "未建成牵引段");
+		// Model one controlled brake next to ordinary traction rails.
+		long brake = rails.get(0).pos().asLong();
+		p.plan = new Plan(plan.cells(), plan.issues(), plan.filters(), plan.centers(), plan.supports(),
+				plan.junctions(), plan.extensionCost(), plan.stationStops(), Set.of(brake));
+		p.cursor = p.wake = plan.cells().size();
+		for (Cell c : plan.cells()) world.setBlockState(c.pos(), c.state(), Block.NOTIFY_LISTENERS | Block.FORCE_STATE);
+		setPower(world, plan, true);
+		var store = new Store(Path.of("atp-checks", p.id));
+		store.data.projects.put(p.id, p);
+		store.write(p.file(), p.plan);
+		var service = new Works(server, new Config(), store, id -> owner);
+		service.receive(owner, new Request(Action.VERIFY, p.id, p.version, null, "", Map.of(), List.of()));
+		boolean linked = FabricLoader.getInstance().isModLoaded("advanced_teleport");
+		class Trip {
+			int cut = -1;
+			Map<String, String> before;
+
+			void tick() {
+				service.tick();
+				if (p.busy) return;
+				if (cut < 0) {
+					test.assertTrue(p.stage == Stage.OPEN && p.registered.size() == (linked ? 2 : 0),
+							"通车失败 " + p.stage + " " + p.atp + p.problems);
+					before = Map.copyOf(p.registered);
+					setPower(world, plan, false);
+					test.assertTrue(rails.stream().noneMatch(c -> world.getBlockState(c.pos()).get(Properties.POWERED)),
+							"断电现场未生效");
+					cut = server.getTicks();
+					Atp.request(p);
+					Atp.tick(server, store, 5000);
+					test.assertTrue(Atp.status(p).contains("断电待核") && Atp.issues(p, 100).size() == rails.size() - 1,
+							"首轮漏报或误报受控轨 " + Atp.status(p));
+				}
+				if (server.getTicks() - cut < Audit.CONFIRM_TICKS) {
+					test.assertTrue(p.faults.isEmpty() && before.equals(p.registered), "瞬时掉电撤错道路");
+					return;
+				}
+				test.assertTrue(p.faults.size() == rails.size() - 1 && !p.faults.contains(brake) && p.registered.isEmpty(),
+						"持续断电未撤回或误报受控轨 " + p.atp + Atp.status(p));
+				var saved = new Store(store.dir).data.projects.get(p.id);
+				test.assertTrue(saved.faults.equals(p.faults) && Atp.issues(saved, 1).get(0).reason().contains("断电"),
+						"重载遗失故障");
+				setPower(world, plan, true);
+				Atp.request(p);
+				Atp.tick(server, store, 5000);
+				test.assertTrue(Atp.issues(p, 100).isEmpty() && before.equals(p.registered), "恢复供电后未恢复线路");
+				p.stage = Stage.RETIRED;
+				p.nextAudit = 0;
+				Atp.tick(server, store, 5000);
+				service.close();
+				test.complete();
+			}
+		}
+		test.runAtEveryTick(new Trip()::tick);
+	}
+
 	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=350)
 	public void draftKeepsOperatingLine(TestContext test) {
 		var world=test.getWorld();
@@ -44,7 +129,7 @@ public final class AtpGameTests implements FabricGameTest {
 			service.tick();
 			var q=store.data.projects.get(p.id);
 			if(q==p || q.busy) return;
-			test.assertTrue(q.operating==p && q.stage==Stage.DRAFT && !q.beforeCells.isEmpty(),"原线路丢失");
+			test.assertTrue(q.operating==p && q.stage==Stage.DRAFT && q.beforeVersion==p.version && q.before.equals(p.draft),"原线路丢失");
 			service.close();
 			var loaded=new Store(store.dir);
 			var revised=loaded.data.projects.get(p.id);

@@ -13,16 +13,30 @@ final class Project {
 	Draft draft, before;
 	Project operating;
 	int nextVersion, beforeVersion;
-	transient List<Cell> beforeCells=List.of();
-	transient Map<Long,List<BlockPos>> beforeStops=Map.of();
-	transient List<Filter> beforeFilters=List.of();
+	// Legacy saves have no submission marker. Never infer consent from cancellation.
+	Boolean submitted;
+	boolean beforeSubmitted, beforePublic;
+	Set<UUID> beforeInvites=Set.of();
+	long survey;
+	Audit audit = new Audit();
 
-	void previousPlan(int version,Plan previousPlan) {
-		beforeVersion=version;
-		beforeCells=previousPlan.cells();
-		beforeStops=previousPlan.stationStops();
-		beforeFilters=previousPlan.filters();
+	boolean reviewed() {
+		return submitted!=null ? submitted : stage!=Stage.DRAFT && stage!=Stage.CANCELLED;
 	}
+
+	boolean historyVisible(UUID user,boolean op) {
+		return before!=null && beforeVersion>0 && (owner.equals(user) || beforePublic || beforeInvites.contains(user) || op && beforeSubmitted);
+	}
+
+	void previousPlan(Project old) {
+		before=old.draft;
+		beforeVersion=old.version;
+		beforeSubmitted=old.reviewed();
+		beforePublic=old.stage==Stage.OPEN;
+		beforeInvites=Set.copyOf(old.invites);
+		previous=old.need;
+	}
+
 	Stage stage=Stage.DRAFT;
 	Map<String,Integer> need = new TreeMap<>(), previous = new TreeMap<>();
 	Ledger ledger = new Ledger();
@@ -56,7 +70,7 @@ final class Project {
 
 	boolean canSee(UUID user,boolean op) {
 		return owner.equals(user) || invites.contains(user) || stage==Stage.OPEN ||
-			(op && stage!=Stage.DRAFT);
+			(op && reviewed());
 	}
 
 	boolean canGive(UUID user) {
@@ -73,15 +87,31 @@ final class Project {
 
 	Summary info(UUID user) {
 		String network=operating==null?atp:"运营 v"+operating.version+" · "+operating.atp;
-		return new Summary(id,ownerName,dimension,draft,version,stage,owner.equals(user),invites.contains(user),note,network,cursor,plan.cells().size());
+		return new Summary(id,ownerName,dimension,draft,version,stage,owner.equals(user),invites.contains(user),note,network+Atp.status(this),cursor,plan.cells().size());
 	}
 
-	View view(UUID user) {
-		List<Issue> all=new ArrayList<>(plan.issues());
-		all.addAll(problems);
-		var displayed=new Plan(plan.cells(),all,plan.filters(),plan.centers(),plan.supports(),plan.junctions(),plan.extensionCost(),plan.stationStops(),plan.controlledRails());
-		return new View(info(user),displayed,before,previous,need,ledger.totals(null),ledger.totals(user),keep,blocked,unknown,
-			underwater,added,released,beforeCells,beforeVersion,beforeStops,beforeFilters);
+	View view(UUID user) { return view(user,false,false); }
+
+	View view(UUID user,boolean op,boolean materialsOnly) {
+		Plan displayed=null;
+		if (!materialsOnly) {
+			List<Issue> all=new ArrayList<>(plan.issues());
+			all.addAll(problems);
+			all.addAll(Atp.issues(this,128));
+			displayed=new Plan(plan.cells(),List.copyOf(all),plan.filters(),plan.centers(),plan.supports(),plan.junctions(),
+				plan.extensionCost(),plan.stationStops(),plan.controlledRails());
+		}
+		boolean history=historyVisible(user,op);
+		// Published plans and survey sets are replaced as units, never edited in place.
+		return new View(info(user),displayed,history?before:null,before==null || history?Map.copyOf(previous):Map.of(),
+			Map.copyOf(need),ledger.totals(null),ledger.totals(user),materialsOnly?null:keep,materialsOnly?null:blocked,
+			materialsOnly?null:unknown,materialsOnly?null:underwater,added,released,List.of(),history?beforeVersion:0,
+			Map.of(),List.of(),survey);
+	}
+
+	static View history(Summary info,int version,Plan plan) {
+		return new View(info,null,null,Map.of(),Map.of(),Map.of(),Map.of(),null,null,null,null,0,0,
+			plan.cells(),version,plan.stationStops(),plan.filters());
 	}
 
 	Map<Long,Cell> index() {

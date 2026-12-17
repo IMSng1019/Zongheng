@@ -1,6 +1,5 @@
 package zongheng.modid.server;
 
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.block.entity.HopperBlockEntity;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -28,8 +27,9 @@ public final class Works implements AutoCloseable {
 	private final Construction construction;
 	private final Queue<Job> queue=new ArrayDeque<>();
 	private final ExecutorService worker=Executors.newSingleThreadExecutor();
+	private final Outbox outbox;
 	private final Set<UUID> uploading=new HashSet<>();
-	private final Map<UUID,Integer> last=new HashMap<>();
+	private final Map<UUID,Integer> last=new HashMap<>(), lastHistory=new HashMap<>();
 	private final Map<ServerPlayerEntity,Map<String,Set<Long>>> explored=new WeakHashMap<>();
 	private int current;
 
@@ -43,6 +43,7 @@ public final class Works implements AutoCloseable {
 
 	Works(MinecraftServer server,Config config,Store store,java.util.function.Function<UUID,ServerPlayerEntity> players) {
 		this.server=server;
+		outbox=new Outbox(server);
 		this.players=players;
 		this.config=config;
 		this.store=store;
@@ -61,6 +62,7 @@ public final class Works implements AutoCloseable {
 
 	@Override public void close() {
 		worker.shutdownNow();
+		outbox.close();
 		if (!store.broken) store.save();
 	}
 
@@ -130,14 +132,19 @@ public final class Works implements AutoCloseable {
 
 	public void receive(ServerPlayerEntity actor,Request request) {
 		Job job=new Job(actor,request);
+		if (!outbox.reserve(actor,job.delivery)) {
+			actor.sendMessage(Text.literal("纵横 · 请求队列已满，请稍后再试"));
+			return;
+		}
 		try {
 			ensure(!store.broken,"存储异常，等待管理员处理");
 			new InventoryOps(actor,store).recover();
 			ensure(request.action()!=null && request.text()!=null && request.text().length()<=256 &&
 				request.id()!=null && request.id().length()<=64,"请求参数无效");
 			int now=server.getTicks();
-			ensure(last.getOrDefault(job.user,-1)!=now,"操作过快，请稍后重试");
-			last.put(job.user,now);
+			var throttle=request.action()==Action.HISTORY?lastHistory:last;
+			ensure(throttle.getOrDefault(job.user,-1)!=now,"操作过快，请稍后重试");
+			throttle.put(job.user,now);
 			job.handle();
 		} catch (RuntimeException e) { job.fail(e); }
 	}
@@ -148,12 +155,16 @@ public final class Works implements AutoCloseable {
 		final Request r;
 		final Action action;
 		final boolean op;
+		final Outbox.Delivery delivery=new Outbox.Delivery();
+		final net.minecraft.server.world.ServerWorld world;
+		List<Project> reservations;
 		Project old,p;
 		Site site;
 		CompletableFuture<Plan> planning;
 		boolean locked,design;
 		Job(ServerPlayerEntity actor,Request request) {
 			this.actor=actor;
+			this.world=actor.getServerWorld();
 			this.user=actor.getUuid();
 			this.op=actor.hasPermissionLevel(2);
 			this.r=request;
@@ -170,12 +181,33 @@ public final class Works implements AutoCloseable {
 		void reply(String message,Project result,Store.Upload upload) {
 			if (locked && old!=null) old.busy=false;
 			locked=false;
-			if (actor.networkHandler==null || actor.isDisconnected() || !ServerPlayNetworking.canSend(actor,Wire.ID)) return;
-			var summaries=projects.values().stream().map(v->v.canSee(user,op)?v:v.operating).filter(Objects::nonNull).map(v->v.info(user)).toList();
-			Reply response=new Reply(action,message,op,summaries,library.visible(user,op),
-				result==null?null:result.view(user),store.data.refunds.getOrDefault(user,Map.of()),
-				upload==null?Map.of():upload.files(),upload==null?List.of():upload.edits(),r.sequence());
-			Wire.send(response,buf->ServerPlayNetworking.send(actor,Wire.ID,buf));
+			if (actor.networkHandler==null) return;
+			View view=result==null?null:result.view(user,op,action==Action.GIVE);
+			send(message,()->view,upload,null);
+		}
+
+		void send(String message,java.util.function.Supplier<View> view,Store.Upload upload,List<Summary> page) {
+			if (actor.networkHandler==null) return;
+			var summaries=page!=null?page:projects.values().stream().map(v->v.canSee(user,op)?v:v.operating)
+				.filter(v->v!=null && v.canSee(user,op)).map(v->v.info(user)).toList();
+			var presets=library.visible(user,op);
+			var refunds=Map.copyOf(store.data.refunds.getOrDefault(user,Map.of()));
+			outbox.encode(actor,delivery,op,r,()->new Reply(action,message,op,summaries,presets,view.get(),refunds,
+				upload==null?Map.of():upload.files(),upload==null?List.of():upload.edits(),r.sequence()));
+		}
+
+		boolean archived() {
+			int version=action==Action.HISTORY?Integer.parseInt(r.text()):r.version();
+			var entry=store.find(r.id(),version);
+			if (entry==null) return false;
+			ensure(entry.visible(user,op),"无权查看此归档");
+			send("已读取归档",()->{
+				var record=store.archived(entry);
+				if (action==Action.GET) return record.view(user,op,false);
+				ensure(record.historyVisible(user,op) && record.beforeVersion==r.version(),"无权查看上版");
+				return Project.history(record.info(user),r.version(),store.read(record.id+"-"+r.version()+".plan",Plan.class));
+			},null,null);
+			return true;
 		}
 
 		void owner() { ensure(old!=null && old.owner.equals(user),"仅工程发起人可操作"); }
@@ -185,6 +217,12 @@ public final class Works implements AutoCloseable {
 			var inventory=new InventoryOps(actor,store);
 			switch (action) {
 				case LIST -> { reply("",null,null); return; }
+				case ARCHIVES -> {
+					int page=r.text().isBlank()?0:Integer.parseInt(r.text());
+					send("归档 · 第 "+(page+1)+" 页",()->null,null,store.page(user,op,page));
+					return;
+				}
+				case HISTORY,GET -> { if (archived()) return; }
 				case CLAIM -> { reply("已领取 "+inventory.claim()+" 件，背包放不下的余料会保留",null,null); return; }
 				case DOWNLOAD -> { reply("已读取预设",null,library.get(r.id(),user,op)); return; }
 				case UPLOAD -> {
@@ -194,6 +232,8 @@ public final class Works implements AutoCloseable {
 						.whenCompleteAsync((templates,error)->{
 							uploading.remove(user);
 							try {
+								if (worker.isShutdown()) return;
+								ensure(!actor.isDisconnected(),"已离开服务器");
 								if (error!=null) { fail(error); return; }
 								library.upload(actor,r,templates);
 								reply("已保存私有版本，共 "+templates.size()+" 件",null,null);
@@ -209,10 +249,23 @@ public final class Works implements AutoCloseable {
 			}
 			old=projects.get(r.id());
 			if (old!=null) {
-				if (old.operating!=null && (!old.canSee(user,op) || action==Action.TAG && r.version()==old.operating.version))
+				if (old.operating!=null && (!old.canSee(user,op) || action==Action.TAG && r.version()==old.operating.version)) {
+					ensure(action==Action.GET || action==Action.HISTORY || action==Action.TAG || action==Action.AUDIT,
+						"该线路正在改线，原运营版仅可查看、巡检和兑换行车牌");
 					old=old.operating;
+				}
 				ensure(old.canSee(user,op),"无权查看");
 				if (action==Action.GET) { reply("",old,null); return; }
+				if (action==Action.HISTORY) {
+					old.requireVersion(Integer.parseInt(r.text()));
+					boolean current=r.version()==old.version;
+					ensure(current || old.historyVisible(user,op) && old.beforeVersion==r.version(),"无权查看上版或版本已变化");
+					Summary info=old.info(user);
+					Plan loaded=current?old.plan:null;
+					String file=old.id+"-"+r.version()+".plan";
+					send("",()->Project.history(info,r.version(),loaded!=null?loaded:store.read(file,Plan.class)),null,null);
+					return;
+				}
 				old.requireVersion(r.version());
 				ensure(old.prepared.isEmpty(),"服务器正在核对上次施工记录，请稍后再试");
 				ensure(!old.busy,"此工程正在复核，稍后重试");
@@ -275,6 +328,12 @@ public final class Works implements AutoCloseable {
 					p.invites.add(guest.getUuid());
 					guest.sendMessage(Text.literal("纵横 · 已受邀参与 "+p.draft.title()+"，请打开工程列表"));
 				}
+				case AUDIT -> {
+					if (!op) owner();
+					Atp.request(p);
+					reply("已安排巡检，请稍后刷新查看进度",p,null);
+					return;
+				}
 				case PAUSE -> {
 					if (!op) owner();
 					p.require(BUILDING,BUILT);
@@ -298,6 +357,10 @@ public final class Works implements AutoCloseable {
 				}
 				default -> throw new IllegalArgumentException("操作无效");
 			}
+			if (p.stage==CANCELLED || p.stage==REJECTED) {
+				store.archive(p);
+				if (p.operating==null) projects.remove(p.id);
+			}
 			if (p.operating!=null && (p.stage==CANCELLED || p.stage==REJECTED || p.stage==RETIRED)) {
 				Project original=p.operating;
 				original.nextVersion=Math.max(original.nextVersion,p.version+1);
@@ -313,9 +376,10 @@ public final class Works implements AutoCloseable {
 		void prepare() {
 			Draft d=r.draft();
 			ensure(d!=null && d.title().length()<=48 && d.points().size()<=256 && d.names().size()<=256 &&
-				d.choices().size()<=32 && d.choices().values().stream().allMatch(v->v.length()<=128) &&
+				d.choices().size()<=287 && d.choices().values().stream().allMatch(v->v.length()<=128) &&
 				d.choices().keySet().stream().allMatch(v->v.length()<=48) && d.names().values().stream().allMatch(s->s.length()<=40),
 				"标题、控制点或模板选择超限");
+			var versions=d.presets();
 			long length=0;
 			for (int i=0;i<d.points().size();i++) {
 				var point=d.points().get(i);
@@ -335,14 +399,14 @@ public final class Works implements AutoCloseable {
 				p.id=old.id;
 				p.version=old.version;
 				p.nextVersion=old.nextVersion;
-				p.previousPlan(old.version,old.plan);
+				p.previousPlan(old);
 				p.operating=old.stage==OPEN?old:old.operating;
-				if (!user.equals(old.owner) && !d.preset().equals(old.draft.preset()))
-					ensure(library.isPublic(d.preset()),"改线只能使用原审核版本或已公开的预设");
+				if (!user.equals(old.owner)) {
+					var original=old.draft.presets();
+					for (var id:versions) ensure(original.contains(id) || library.isPublic(id),"改线只能使用原审核版本或已公开的预设");
+				}
 				p.stage=old.stage;
 				p.surveyed.addAll(old.surveyed);
-				p.before=old.draft;
-				p.previous=old.need;
 				if (p.operating==null) {
 					p.registered=old.registered;
 					p.pendingRegistration=old.pendingRegistration;
@@ -358,22 +422,35 @@ public final class Works implements AutoCloseable {
 			ensure(queue.size()<64 && queue.stream().noneMatch(j->j.user.equals(user)),"上次勘察尚未结束");
 			if (old!=null) old.busy=true;
 			locked=true;
-			List<Project> occupied=new ArrayList<>(projects.values());
-			for (var other:projects.values()) if (other.operating!=null) occupied.add(other.operating);
-			site=new Site(actor,p,config,occupied);
-			site.explored=explored.getOrDefault(actor,Map.of()).getOrDefault(p.dimension,Set.of());
-			if (design) site.route();
-			else site.begin();
 			queue.add(this);
 		}
 
+		List<Project> occupied() {
+			var active=new ArrayList<Project>();
+			for (var other:projects.values()) {
+				if (other.id.equals(p.id) || !other.dimension.equals(p.dimension)) continue;
+				if (other.active()) active.add(other);
+				if (other.operating!=null) active.add(other.operating);
+			}
+			return active;
+		}
+
 		boolean step() {
-			ensure(!actor.isDisconnected() && actor.getServerWorld()==site.world,"已离开工程所在世界");
+			ensure(!actor.isDisconnected() && actor.getServerWorld()==world,"已离开工程所在世界");
 			ensure(op==actor.hasPermissionLevel(2),"权限变化，请刷新");
+			// Only the queue head may acquire new land. Other requests can release it
+			// while a worker plans, invalidating connections to an operating road.
+			if (site==null) {
+				reservations=occupied();
+				site=new Site(actor,p,config,reservations);
+				site.explored=explored.getOrDefault(actor,Map.of()).getOrDefault(p.dimension,Set.of());
+				if (design) site.route();
+				else site.begin();
+			}
 			if (design && p.plan==null) {
 				if (planning==null) {
 					if (!site.capture(config.surveyPerTick)) return false;
-					var pieces=library.use(p.draft.preset(),p.owner);
+					var pieces=library.resolve(p.draft,p.owner);
 					planning=CompletableFuture.supplyAsync(()->Construction.ordered(RoutePlanner.plan(p.draft,pieces,site,config.maxCells)),worker);
 				}
 				if (!planning.isDone()) return false;
@@ -388,6 +465,7 @@ public final class Works implements AutoCloseable {
 				}
 				site.begin();
 			}
+			ensure(reservations.equals(occupied()),"沿线工程占地有变，请重新勘察");
 			if (!site.check(config.surveyPerTick)) return false;
 			if (action==Action.PREVIEW) { reply("预览已更新",p,null); return true; }
 			if (action==Action.CHECK) {
@@ -396,6 +474,7 @@ public final class Works implements AutoCloseable {
 				return true;
 			}
 			if (action!=Action.SAVE) {
+				ensure(site.collision==null,site.collision);
 				var issue=p.plan.issues().stream().filter(Issue::blocking).findFirst();
 				ensure(issue.isEmpty(),issue.map(Issue::reason).orElse(""));
 				ensure(!p.plan.cells().isEmpty(),"空线路无法施工");
@@ -407,6 +486,7 @@ public final class Works implements AutoCloseable {
 			switch(effective) {
 				case SAVE,SUBMIT,AMEND -> {
 					p.version=Math.max(p.version+1,p.nextVersion);
+					p.submitted=action!=Action.SAVE;
 					p.stage=action==Action.SAVE?DRAFT:action==Action.AMEND?WAITING:op?READY:REVIEW;
 					p.note=action==Action.AMEND?"OP 改线已批准，等待接受 "+r.text():"";
 					store.write(p.file(),p.plan);

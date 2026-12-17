@@ -1,0 +1,69 @@
+package zongheng.modid.client;
+
+import zongheng.modid.Model.*;
+import java.util.*;
+
+import static zongheng.modid.Model.Action.*;
+import static zongheng.modid.client.ToolScreen.*;
+
+/** The archive page is independent from the live catalog returned by ordinary actions. */
+final class ProjectBrowser {
+	private final Editor screen;
+	private List<Summary> archives;
+	private int archivePage;
+
+	ProjectBrowser(Editor screen) { this.screen=screen; }
+
+	void receive(Reply reply,int page) {
+		archives=Objects.requireNonNullElse(reply.projects(),List.of());
+		archivePage=page;
+		screen.scroll=0;
+		if (reply.message()!=null && !reply.message().isBlank()) screen.toast(reply.message());
+	}
+
+	void draw(Summary project,Reply catalog,LocalDrafts backups) {
+		screen.pair("新工程",()->screen.leaveDraft(screen::newProject),"刷新",()->{ if (archives==null) screen.refresh(); else archives(archivePage); });
+		if (archives!=null) {
+			screen.pair("返回当前工程",()->{ archives=null; screen.scroll=0; screen.refresh(); },"归档 · 第 "+(archivePage+1)+" 页",()->archives(archivePage));
+			screen.pair("上一页",()->archives(Math.max(0,archivePage-1)),"下一页",()->{
+				if (archives.size()>=20) archives(archivePage+1);
+				else screen.toast("已是最后一页");
+			});
+			if (archives.isEmpty()) screen.label("本页没有可见归档",MUTED);
+			projectRows(project,archives);
+			return;
+		}
+		screen.row("查询已归档工程",()->archives(0));
+		var copies=backups.available();
+		if (!copies.isEmpty()) {
+			screen.label("本地恢复 · "+copies.size()+" 份",GOLD);
+			int start=screen.pageOf("草稿",copies.size(),4);
+			for (var copy:copies.subList(start,Math.min(start+4,copies.size()))) {
+				screen.label(copy.draft().title()+" · "+String.format("%1$tm-%1$td %1$tR",copy.time()),WHITE);
+				if (!copy.project().isEmpty()) screen.row("恢复原工程 v"+copy.version(),()->screen.leaveDraft(()->{
+					screen.restoreSaved(copy);
+				}));
+				screen.pair("恢复为新稿",()->screen.leaveDraft(()->{ screen.newProject(); screen.recover(copy); }),
+					"删除备份",()->screen.confirm("删除此本地备份？",()->backups.delete(copy.slot())));
+			}
+		}
+		if (catalog==null || catalog.projects()==null) return;
+		screen.label("可见工程 "+catalog.projects().size(),TEAL);
+		int first=screen.pageOf("工程",catalog.projects().size(),10);
+		projectRows(project,catalog.projects().subList(first,Math.min(first+10,catalog.projects().size())));
+	}
+
+	private void archives(int page) {
+		screen.perform(new Request(ARCHIVES,"",0,null,Integer.toString(page),Map.of(),List.of()));
+	}
+
+	private void projectRows(Summary project,List<Summary> projects) {
+		for (var info:projects) {
+			screen.label(ProjectPanel.stage(info.stage())+" · "+info.owner(),info.mine()?GOLD:MUTED);
+			screen.row(info.draft().title()+" v"+info.version(),project!=null && info.id().equals(project.id()) && info.version()==project.version(),() -> {
+				if (!screen.dimension.equals(info.dimension())) { screen.toast("请前往 "+info.dimension()); return; }
+				screen.leaveDraft(() -> screen.perform(new Request(GET,info.id(),info.version(),null,"",Map.of(),List.of())));
+			});
+		}
+	}
+}

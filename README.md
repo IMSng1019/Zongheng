@@ -1,19 +1,23 @@
-# 纵横 Zongheng · 1.2.0
+# 纵横 Zongheng · 1.4.0
 
 在 Minecraft 1.20.4 生存世界里一起修建双线铁路和冰船道。路线、用料和施工进度由服务端保存。内置 31 份服主投影，可以另外上传个人套装。
 
-![三维调高与沿线纵断面](docs/screenshots/zongheng-1.2-profile.png)
+![沿规划线路第一人称预览](docs/screenshots/zongheng-1.4-ride.png)
+
+**1.4.0 新增**　按住 Ctrl 多选控制点，按 Ctrl+Z 撤销，Ctrl+Y 重做。在「预设」给不同路段指定套装，在「路线」沿线漫游。未保存的路线可从「工程」恢复。运营线路支持手动巡检和故障定位。查看[升级与验收记录](docs/release-1.4.0.md)。
 
 按 **J** 打开规划图，**O** 切换现场投影。路线页可打开纵断面，拖动控制点调整高度。预设页支持原件优先、节省材料、减少清障、平缓坡度和最少推导，选中一种后等候服务端核算。模板工坊可在上传前试拼和检查接缝。详见[编辑器](docs/editor.md)、[工坊](docs/templates.md)及[修复验收记录](docs/progress.md)。
 
 ## 安装
 
 1. 客户端与服务端使用 Minecraft 1.20.4、Fabric Loader 0.20.1 或以上和匹配的 Fabric API。开发验证使用 0.97.3+1.20.4。模组目标为 Java 17。
-2. 把 [zongheng-1.2.0.jar](build/libs/zongheng-1.2.0.jar) 复制到两端的 `mods/`。单机只需安装一次。`-sources.jar` 用于读源码。无需另外安装 Litematica，无需拷贝投影目录。
-3. 可选装 Advanced Teleport 1.2.0。按 ATP 自身要求安装。纵横在验收通车后自动登记，未装 ATP 时保留全部规划与施工功能。
+2. 从[独立版](build/libs/zongheng-standalone-1.4.0.jar)和[支持 ATP 的版本](build/libs/zongheng-atp-1.4.0.jar)中选一个，把同一份 JAR 复制到两端的 `mods/`。单机只需安装一次。`-sources.jar` 用于读源码。无需另外安装 Litematica，无需拷贝投影目录。
+3. 使用联动版时可另外安装 Advanced Teleport 1.2.0。按 ATP 自身要求安装。纵横在验收通车后自动登记，未装 ATP 时保留全部规划与施工功能。
 4. 先备份世界，在副本上校验服务器保护规则、材料账及实际试车效果。首次运行后检查服务端日志中“纵横已加载 31 件默认样板”。
 
 ## 从旧版升级
+
+**先停服备份整个存档，同时更新客户端和服务端。** 1.4.0 使用新通信通道。启动后取消和拒绝的旧工程转入只读归档，保留方案及退款。旧档没有送审证据的取消稿仅保留原作者和已有受邀者权限。旧工程的历史对照默认仅对作者开放。回退时请恢复升级前的整份备份，避免归档或权限记录丢失。
 
 1.2.0 增加了请求序号和历史对照数据，请同时更新两端。先在存档副本中打开已审批工程，复核轨道支撑和供电，再恢复施工。已审批方案按保存的方块读取。旧的未审批草稿重新预览时，选段、接缝、预算可能改变，提交前请对照。原有自定义套装建议先到工坊核对校正与试拼结果，特别是含并排样板、手工拆分和端口校正的版本。
 
@@ -60,15 +64,16 @@
 | maxProjects、maxPresets | 每位发起人的工程与预设版本限额。请留意旧版文件的磁盘用量 |
 | protectedAreas | 包含上下界的长方体列表。配合原版世界边界、出生点保护和玩家修改权限使用。可选接入 Common Protection API，未支持的领地模组请同步配置禁建区 |
 
-每个存档的 `zongheng/` 保存 world.gz、版本方案、各工程的 .work 施工检查点和私有预设原件。请和玩家数据、区块及 ATP 存储一同备份、恢复。切勿在运行中替换其中一个文件。贡献按先交先用逐笔消耗，取消或结算后按原贡献人领取余额。发起人掉线时施工暂停。重启时等待发起人进入对应维度复核。若已记账位置或识别漏斗状态异常，先核对坐标、背包与机器，再手动恢复和复核。不要反复清空漏斗。
+每个存档的 `zongheng/` 保存 `world.gz`、版本方案、`.archive` 归档、各工程的 `.work` 施工检查点和私有预设原件。请和玩家数据、区块及 ATP 存储一同备份、恢复。切勿在运行中替换其中一个文件。贡献按先交先用逐笔消耗，取消或结算后按原贡献人领取余额。发起人掉线时施工暂停。重启时等待发起人进入对应维度复核。若已记账位置或识别漏斗状态异常，先核对坐标、背包与机器，再手动恢复和复核。不要反复清空漏斗。
 
 ## 构建和复测
 
-设 `JAVA_HOME` 指向 JDK 25，使用仓库 Gradle Wrapper。默认查找 `../ATP/build/libs/advanced_teleport-1.2.0.jar`，也可用 `-PatpJar=路径` 提供该编译依赖。缺失时只构建独立版。发行包不会内嵌 ATP。
+设 `JAVA_HOME` 指向 JDK 25，使用仓库 Gradle Wrapper。默认查找 `../ATP/build/libs/advanced_teleport-1.2.0.jar`，也可用 `-PatpJar=路径` 提供该编译依赖。缺失时默认构建独立版。`-Pstandalone` 强制独立构建，`-PwithAtp` 要求存在 ATP 编译依赖。两种版本均自动检查发行包的适配器和模板。发行包不会内嵌 ATP。
 
 ```powershell
 .\gradlew.bat test
-.\gradlew.bat build
+.\gradlew.bat -Pstandalone build
+.\gradlew.bat -PwithAtp build
 .\gradlew.bat runGametest
 .\gradlew.bat -PwithAtp runGametest
 .\gradlew.bat runClient

@@ -19,7 +19,7 @@ import java.util.function.Consumer;
 import java.util.zip.*;
 
 public final class Wire {
-	public static final Identifier ID = Zongheng.id("works_v2");
+	public static final Identifier ID = Zongheng.id("works_v3");
 	private static final int CHUNK = 30000;
 	private static final Map<String,BlockState> STATES = new ConcurrentHashMap<>();
 	private static final Map<BlockState,String> ENCODED = new ConcurrentHashMap<>();
@@ -90,10 +90,17 @@ public final class Wire {
 		}
 	}
 
-	public static void send(Object message, Consumer<PacketByteBuf> sender) {
+	public static byte[] compress(Object message) {
 		ByteArrayOutputStream data = new ByteArrayOutputStream();
 		try { write(message,data); } catch (IOException e) { throw new UncheckedIOException(e); }
-		byte[] bytes = data.toByteArray();
+		return data.toByteArray();
+	}
+
+	public static void send(Object message, Consumer<PacketByteBuf> sender) {
+		sendBytes(compress(message),sender);
+	}
+
+	public static void sendBytes(byte[] bytes, Consumer<PacketByteBuf> sender) {
 		for (int i=0; i<bytes.length; i+=CHUNK) {
 			var buf = PacketByteBufs.create();
 			buf.writeInt(i).writeInt(bytes.length).writeBytes(bytes,i,Math.min(CHUNK,bytes.length-i));

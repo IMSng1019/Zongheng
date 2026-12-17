@@ -11,8 +11,21 @@ final class Store {
 	static final class State {
 		Map<UUID,Transfer> transfers = new HashMap<>();
 		Map<String,Project> projects = new LinkedHashMap<>();
+		Map<String,Archive> archives = new LinkedHashMap<>();
 		Map<UUID,Map<String,Integer>> refunds = new HashMap<>();
 		Map<String,Library> presets = new LinkedHashMap<>();
+	}
+	record Archive(String id,int version,UUID owner,Set<UUID> invites,boolean submitted,
+			String title,int width,String dimension,String ownerName,Stage stage,String note,int cursor,int total) {
+		boolean visible(UUID user,boolean op) {
+			return owner.equals(user) || invites.contains(user) || op && submitted;
+		}
+		Summary info(UUID user) {
+			var titleOnly=new Draft(title,"default",width,List.of(),Map.of(),Map.of());
+			return new Summary(id,ownerName,dimension,titleOnly,version,stage,owner.equals(user),
+				invites.contains(user),note,"已归档",cursor,total);
+		}
+		String file() { return id+"-"+version+".archive"; }
 	}
 	record Transfer(String receipt,String project,int version,Map<String,Integer> items) {}
 	static final class Library {
@@ -35,18 +48,52 @@ final class Store {
 		try {
 			Files.createDirectories(dir);
 			data=Files.exists(dir.resolve("world.gz"))?read("world.gz",State.class):new State();
-			for (Project p:data.projects.values()) {
+			for (Project p:List.copyOf(data.projects.values())) {
+				if (p.before!=null && p.beforeVersion==0) p.beforeVersion=p.version-1;
+				p.submitted=p.reviewed();
+				// The first load migrates old terminal records. New worlds only read the index.
+				if (p.stage==Stage.CANCELLED || p.stage==Stage.REJECTED) {
+					archive(p);
+					data.projects.remove(p.id);
+					continue;
+				}
 				p.plan=read(p.file(),Plan.class);
 				restoreProgress(p);
 				if (p.operating!=null) p.operating.plan=read(p.operating.file(),Plan.class);
-				if (p.before!=null) {
-					int v=p.beforeVersion>0?p.beforeVersion:p.version-1;
-					String name=p.id+"-"+v+".plan";
-					if (p.operating!=null && v==p.operating.version) p.previousPlan(v,p.operating.plan);
-					else if (Files.isRegularFile(dir.resolve(name))) p.previousPlan(v,read(name,Plan.class));
-				}
 			}
 		} catch (IOException e) { throw new UncheckedIOException(e); }
+	}
+
+	void archive(Project p) {
+		if (p.stage!=Stage.CANCELLED && p.stage!=Stage.REJECTED) throw new IllegalStateException("工程尚未结束");
+		var entry=new Archive(p.id,p.version,p.owner,Set.copyOf(p.invites),p.reviewed(),p.draft.title(),p.draft.width(),
+			p.dimension,p.ownerName,p.stage,p.note,p.cursor,p.plan==null?0:p.plan.cells().size());
+		// The index is published with the refund balances by the following atomic world save.
+		var operating=p.operating;
+		try {
+			p.operating=null;
+			write(entry.file(),p);
+		} finally {
+			p.operating=operating;
+		}
+		data.archives.put(entry.file(),entry);
+	}
+
+	Archive find(String id,int version) {
+		return data.archives.get(id+"-"+version+".archive");
+	}
+
+	List<Summary> page(UUID user,boolean op,int page) {
+		if (page<0) throw new IllegalArgumentException("归档页码无效");
+		var entries=new ArrayList<>(data.archives.values());
+		Collections.reverse(entries);
+		return entries.stream().filter(a->a.visible(user,op)).skip(20L*page).limit(20).map(a->a.info(user)).toList();
+	}
+
+	Project archived(Archive entry) {
+		Project p=read(entry.file(),Project.class);
+		p.plan=read(p.file(),Plan.class);
+		return p;
 	}
 
 	<T> T read(String name, Class<T> type) {

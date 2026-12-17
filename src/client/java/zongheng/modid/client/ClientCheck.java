@@ -49,6 +49,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 	@Override
 	public void onEndTick(MinecraftClient mc) {
 		if (step<0) return;
+		if (editor!=null) mc.getToastManager().clear(); // Keep the first-run tutorial off test screenshots.
 		try {
 			if (++age>3600) throw new IllegalStateException("client check timed out at stage "+step);
 			if (wait-- > 0 || mc.getOverlay()!=null) return;
@@ -107,17 +108,32 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				case 5 -> {
 					screenshot(mc,"model");
 					Zongheng.LOGGER.info("纵横客户端测试 · 完成预览与视图切换");
+					invoke("ride");
+					step=38;
+					wait=10;
+				}
+				case 38 -> {
+					if (!(mc.currentScreen instanceof RidePreview ride)) throw new IllegalStateException("第一人称预览不可用");
+					screenshot(mc,"ride");
+					ride.mouseScrolled(0,0,0,4);
+					ride.close();
+					var copies=new LocalDrafts(mc,editor.dimension,message->{}).available();
+					if (copies.size()!=1 || !copies.get(0).draft().equals(invoke("draft")) ||
+							!new LocalDrafts(mc,"zongheng:test",message->{}).available().isEmpty())
+						throw new IllegalStateException("本地草稿丢失或跨维度混用");
+					Zongheng.LOGGER.info("纵横客户端测试 · 沿线第一人称预览、本地草稿读回和维度隔离通过");
 					editor.send(SAVE);
 					step=40;
 				}
 				case 40 -> {
 					if (editor.lastReply()==null) return;
 					baseline=editor.lastReply().view().info().draft();
+					checkDraft(mc);
 					var cam=(MapCamera)field("cam");
 					var end=baseline.points().get(1).pos();
 					int x=cam.px(end),y=cam.py(end);
 					click(x,y);
-					if (!((java.util.Deque<?>)field("undo")).isEmpty()) throw new IllegalStateException("单击污染撤销栈");
+					if (((RouteDraft)field("edit")).restore(false)) throw new IllegalStateException("单击污染撤销栈");
 					editor.mouseClicked(x,y-23,0);
 					editor.mouseDragged(x,y-36,0,0,-13);
 					if (editor.scene==null) throw new IllegalStateException("调高期间模型消失");
@@ -144,13 +160,26 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				case 43 -> {
 					if (!((ElevationChart)field("chart")).open) throw new IllegalStateException("未展开纵断面");
 					screenshot(mc,"profile");
+					if (!editor.lastReply().view().beforeCells().isEmpty()) throw new IllegalStateException("旧版未按需加载");
 					compare("BEFORE");
+					step=49;
+				}
+				case 49 -> {
+					if (editor.lastReply()==null) return;
+					if (editor.lastReply().action()!=HISTORY || !field("compare").toString().equals("BEFORE"))
+						throw new IllegalStateException("未读到旧版 "+editor.lastReply().message());
+					// A cached HISTORY response can arrive within the same server tick.
+					wait=3;
+					step=50;
+				}
+				case 50 -> {
 					editor.send(CHECK);
-					step++;
+					step=44;
 				}
 				case 44 -> {
 					if (editor.lastReply()==null) return;
-					if (editor.lastReply().view()==null || !changed.equals(invoke("draft")) || !(boolean)field("dirty") ||
+					if (editor.lastReply().view()==null) throw new IllegalStateException("复核被拒绝 · "+editor.lastReply().message());
+					if (!changed.equals(invoke("draft")) || !(boolean)field("dirty") ||
 							!field("compare").toString().equals("BEFORE")) throw new IllegalStateException("复核覆盖改线");
 					compare("CHANGES");
 					editor.send(CHECK);
@@ -179,8 +208,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					if (fixture!=null && !fixture.isDone()) return;
 					if (fixture!=null) fixture.join();
 					if (strict.done()) {
-						step=-1;
-						mc.scheduleStop();
+						passed(mc);
 						return;
 					}
 					var server=mc.getServer();
@@ -196,10 +224,16 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				}
 			}
 		} catch (Exception failure) {
+			Zongheng.LOGGER.error("ZONGHENG_CLIENT_CHECK_FAIL step={} 纵横客户端测试未通过",step,failure);
 			step=-1;
-			Zongheng.LOGGER.error("纵横客户端测试未通过",failure);
 			mc.scheduleStop();
 		}
+	}
+
+	private void passed(MinecraftClient mc) {
+		Zongheng.LOGGER.info("ZONGHENG_CLIENT_CHECK_PASS step={} world={}",step,world);
+		step=-1;
+		mc.scheduleStop();
 	}
 
 	// All mutations below use the normal versioned requests. Only the material and obstacle
@@ -314,8 +348,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				if (view.info().atp().equals("待同步")) { editor.send(GET); wait=10; return; }
 				Zongheng.LOGGER.info("纵横客户端测试 · 通车后 ATP 状态 {}",view.info().atp());
 				if (!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("advanced_teleport")) {
-					step=-1;
-					mc.scheduleStop();
+					passed(mc);
 					return;
 				}
 				if (!view.info().atp().startsWith("已同步")) throw new IllegalStateException("ATP sync failed");
@@ -348,8 +381,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 			case 27 -> {
 				if (!view.info().atp().startsWith("已撤回")) throw new IllegalStateException("retire "+view.info().atp());
 				Zongheng.LOGGER.info("纵横客户端测试 · 停用后 ATP 状态 {}",view.info().atp());
-				step=-1;
-				mc.scheduleStop();
+				passed(mc);
 				return;
 			}
 		}
@@ -362,6 +394,34 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		cart.setVelocity(dx,0,dz);
 		if (!world.spawnEntity(cart)) throw new IllegalStateException("cannot spawn test cart");
 		return cart;
+	}
+
+	private void checkDraft(MinecraftClient mc) {
+		if (!new LocalDrafts(mc,editor.dimension,message->{}).available().isEmpty())
+			throw new IllegalStateException("保存后本地草稿仍在");
+		var draft=new RouteDraft();
+		draft.reset(baseline);
+		draft.selectAll();
+		var a=baseline.points().get(0).pos();
+		var b=baseline.points().get(1).pos();
+		try {
+			draft.translate(new BlockPos(1,0,0),p->!p.equals(b.east()));
+			throw new IllegalStateException("批量移动未拒绝越界点");
+		} catch (IllegalArgumentException expected) {
+			if (!baseline.equals(draft.snapshot())) throw new IllegalStateException("批量移动只处理了部分点");
+		}
+		draft.translate(new BlockPos(2,1,0),p->true);
+		draft.changed(baseline);
+		var moved=draft.snapshot();
+		if (!draft.points.get(0).pos().equals(a.add(2,1,0)) || !draft.points.get(1).pos().equals(b.add(2,1,0))
+				|| !draft.restore(false) || !draft.snapshot().equals(baseline) || !draft.restore(true) || !draft.snapshot().equals(moved))
+			throw new IllegalStateException("多选平移或撤销重做失败");
+		draft.choosePreset("test",true);
+		draft.insert(a,1);
+		if (!draft.presetAt(0).equals("test") || !draft.presetAt(1).equals("test")) throw new IllegalStateException("分段插点");
+		draft.delete();
+		if (!draft.presetAt(0).equals("test") || draft.choices.containsKey("@segment.1")) throw new IllegalStateException("分段删点");
+		Zongheng.LOGGER.info("纵横客户端测试 · 批量移动边界、撤销重做、分段套装插删通过");
 	}
 
 	private void checkPicks(View view) throws ReflectiveOperationException {
@@ -423,7 +483,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 	}
 
 	private void screenshot(MinecraftClient mc,String name) throws IOException {
-		if (mc.currentScreen!=editor) throw new IllegalStateException("editor lost focus");
+		if (mc.currentScreen!=editor && !(mc.currentScreen instanceof RidePreview)) throw new IllegalStateException("editor lost focus");
 		var path=mc.runDirectory.toPath().resolve("screenshots");
 		Files.createDirectories(path);
 		try (var image=ScreenshotRecorder.takeScreenshot(mc.getFramebuffer())) {

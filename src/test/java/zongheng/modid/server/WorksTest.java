@@ -138,4 +138,101 @@ class WorksTest {
 		assertTrue(second.data.projects.get(p.id).prepared.isEmpty());
 		assertEquals(Map.of("minecraft:stone",1),second.data.refunds.get(p.owner));
 	}
+
+	private Project sample(Store store) {
+		Project p=new Project();
+		p.owner=UUID.randomUUID();
+		p.version=2;
+		p.draft=new Draft("冰线","default",5,List.of(),Map.of(),Map.of());
+		p.plan=new Plan(List.of(new Cell(BlockPos.ORIGIN,Blocks.BLUE_ICE.getDefaultState(),"冰",false,false)),
+			List.of(),List.of(),List.of(),List.of());
+		p.stage=Stage.READY;
+		p.before=p.draft;
+		p.beforeVersion=1;
+		store.data.projects.put(p.id,p);
+		store.write(p.id+"-1.plan",p.plan);
+		store.write(p.file(),p.plan);
+		return p;
+	}
+
+	@Test void previewsOmitHistoricalCells(@TempDir Path dir) {
+		var p=sample(new Store(dir));
+		var view=p.view(p.owner);
+		assertEquals(1,view.beforeVersion());
+		assertTrue(view.beforeCells().isEmpty());
+	}
+
+	@Test void repliesSurviveLaterInventoryChanges(@TempDir Path dir) {
+		var p=sample(new Store(dir));
+		p.need.put("blue_ice",10);
+		var snapshot=p.view(p.owner);
+		p.need.clear();
+		assertEquals(10,snapshot.need().get("blue_ice"));
+	}
+
+	@Test void restartDoesNotReadPreviousPlans(@TempDir Path dir) throws Exception {
+		var store=new Store(dir);
+		var p=sample(store);
+		store.save();
+		java.nio.file.Files.writeString(dir.resolve(p.id+"-1.plan"),"damaged historical file");
+		var copy=new Store(dir).data.projects.get(p.id);
+		assertEquals(p.plan,copy.plan);
+		assertEquals(1,copy.beforeVersion);
+	}
+
+	@Test void cancelledProjectsLeaveActiveIndex(@TempDir Path dir) {
+		var store=new Store(dir);
+		var p=sample(store);
+		p.stage=Stage.CANCELLED;
+		store.save();
+		assertTrue(new Store(dir).data.projects.isEmpty());
+	}
+
+	@Test void currentVisitorsCannotReadEarlierReviewDrafts(@TempDir Path dir) {
+		var p=sample(new Store(dir));
+		p.beforeSubmitted=true;
+		p.stage=Stage.OPEN;
+		var visitor=UUID.randomUUID();
+		assertTrue(p.canSee(visitor,false));
+		assertNotNull(p.view(visitor,true,false).before());
+		assertNull(p.view(visitor).before());
+		assertEquals(0,p.view(visitor).beforeVersion());
+	}
+
+	@Test void archiveOfCancelledRevisionDoesNotTrackLiveLine(@TempDir Path dir) {
+		var store=new Store(dir);
+		var p=sample(store);
+		p.stage=Stage.CANCELLED;
+		p.operating=new Project();
+		p.operating.stage=Stage.OPEN;
+		store.archive(p);
+		assertNotNull(p.operating);
+		var copy=store.archived(store.find(p.id,p.version));
+		assertNull(copy.operating);
+		assertEquals(p.plan,copy.view(p.owner).plan());
+	}
+
+	@Test void privateArchiveAndRefundRemainAvailableToOwnerOnly(@TempDir Path dir) {
+		var store=new Store(dir);
+		var p=sample(store);
+		p.stage=Stage.CANCELLED;
+		p.ledger.give(p.owner,"ice",10);
+		p.ledger.settle(store.data.refunds);
+		store.save();
+		var loaded=new Store(dir);
+		assertTrue(loaded.page(UUID.randomUUID(),true,0).isEmpty());
+		assertEquals(p.id,loaded.page(p.owner,false,0).get(0).id());
+		assertTrue(loaded.page(p.owner,false,1).isEmpty());
+		assertEquals(10,loaded.data.refunds.get(p.owner).get("ice"));
+	}
+
+	@Test void giveDoesNotReencodeGeometry(@TempDir Path dir) {
+		var p=sample(new Store(dir));
+		p.ledger.give(p.owner,"ice",2);
+		var delta=p.view(p.owner,false,true);
+		assertEquals(2,delta.given().get("ice"));
+		assertNull(delta.plan());
+		assertNull(delta.keep());
+		assertTrue(delta.beforeCells().isEmpty());
+	}
 }

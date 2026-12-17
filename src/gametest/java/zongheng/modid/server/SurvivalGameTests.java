@@ -207,7 +207,7 @@ public class SurvivalGameTests implements FabricGameTest {
 					}
 					case 8 -> {
 						Store recovered=new Store(store.dir);
-						test.assertTrue(recovered.data.projects.get(project.id).stage==Stage.CANCELLED,"取消状态未恢复");
+						test.assertTrue(recovered.archived(recovered.find(project.id,project.version)).stage==Stage.CANCELLED,"取消状态未恢复");
 						var inventory=new InventoryOps(owner,recovered);
 						test.assertTrue(inventory.claim()==30 && inventory.claim()==0,"退款不守恒");
 						test.assertTrue(new InventoryOps(guest,recovered).claim()==project.need.get("minecraft:blue_ice")-30,"伙伴余料未退回");

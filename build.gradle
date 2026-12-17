@@ -60,13 +60,20 @@ loom {
 }
 
 def atp = file(findProperty('atpJar') ?: '../ATP/build/libs/advanced_teleport-1.2.0.jar')
-if (!atp.exists()) {
-	logger.warn("ATP 1.2.0 missing, building standalone edition")
+def linked = atp.isFile() && !project.hasProperty('standalone')
+if (project.hasProperty('withAtp') && !linked) {
+	throw new GradleException("ATP build requested. Remove -Pstandalone and supply an ATP 1.2.0 JAR via -PatpJar=path")
+}
+base {
+	archivesName = linked ? 'zongheng-atp' : 'zongheng-standalone'
+}
+if (!linked) {
+	logger.lifecycle("Building standalone edition without the ATP adapter")
 	sourceSets.main.java.exclude '**/AtpProvider.java'
 }
 
 dependencies {
-	if (atp.exists()) {
+	if (linked) {
 		modCompileOnly files(atp)
 		if (project.hasProperty('withAtp')) {
 			modLocalRuntime files(atp)
@@ -138,6 +145,25 @@ jar {
 		rename { "${it}_$projectName"}
 	}
 }
+
+def distribution = tasks.named('remapJar').flatMap { it.archiveFile }
+def verifyDistribution = tasks.register('verifyDistribution') {
+	dependsOn 'remapJar'
+	inputs.file(distribution)
+	inputs.property('linked', linked)
+	doLast {
+		new java.util.zip.ZipFile(distribution.get().asFile).withCloseable { zip ->
+			def entries = zip.entries().collect { it.name }
+			if (entries.contains('zongheng/modid/server/AtpProvider.class') != linked)
+				throw new GradleException('ATP adapter does not match selected distribution')
+			if (entries.any { it.contains('ClientCheck') || it.endsWith('GameTests.class') || it.endsWith('ServerCheck.class') })
+				throw new GradleException('Development classes present in distribution')
+			if (entries.count { it.endsWith('.litematic') } != 31)
+				throw new GradleException('Expected 31 bundled templates in distribution')
+		}
+	}
+}
+tasks.named('check') { dependsOn verifyDistribution }
 
 // configure the maven publication
 publishing {

@@ -10,7 +10,6 @@ import net.minecraft.world.Heightmap;
 import zongheng.modid.Model.*;
 import zongheng.modid.plan.Terrain;
 import zongheng.modid.plan.TrackSafety;
-import net.minecraft.state.property.Properties;
 import zongheng.modid.template.Material;
 
 import java.util.*;
@@ -35,6 +34,12 @@ final class Site implements Terrain {
 	final List<BlockPos> probes=new ArrayList<>();
 	Set<Long> explored=Set.of();
 	final Set<Long> seen;
+	private final Set<Long> keep=new HashSet<>(), blocked=new HashSet<>(), unknown=new HashSet<>(), underwater=new HashSet<>();
+	private final List<Issue> problems=new ArrayList<>();
+	private Map<String,Integer> need;
+	private long survey=1;
+	private boolean routing;
+	String collision;
 	int i, wait;
 	boolean conflict, unsafe;
 	final int floor;
@@ -52,7 +57,7 @@ final class Site implements Terrain {
 		east=border.getBoundEast();
 		north=border.getBoundNorth();
 		south=border.getBoundSouth();
-		seen=p.surveyed;
+		seen=new HashSet<>(p.surveyed);
 	}
 
 	public boolean wet(int x,int z) { return flooded.contains(BlockPos.asLong(x,0,z)); }
@@ -76,6 +81,7 @@ final class Site implements Terrain {
 	}
 
 	void route() {
+		routing=true;
 		List<Point> points=p.draft.points();
 		for (int n=1;n<points.size();n++) {
 			var a=points.get(n-1);
@@ -168,6 +174,11 @@ final class Site implements Terrain {
 					level++;
 				}
 			}
+			// Same columns and observed surface produce the same mark across planning strategies.
+			survey=31*survey+key;
+			survey=31*survey+surface.getOrDefault(key,UNKNOWN);
+			survey=31*survey+Objects.hashCode(solids.get(key));
+			survey=31*survey+(flooded.contains(key)?1:0);
 			level=0;
 			i++;
 		}
@@ -237,7 +248,7 @@ final class Site implements Terrain {
 	}
 
 	private void problem(BlockPos pos,String reason) {
-		if (p.problems.size()<256) p.problems.add(new Issue(pos,reason,true));
+		if (problems.size()<256) problems.add(new Issue(pos,reason,true));
 	}
 
 	void begin() {
@@ -256,42 +267,21 @@ final class Site implements Terrain {
 				}
 			}
 		}
-		p.keep=new HashSet<>();
-		p.blocked=new HashSet<>();
-		p.unknown=new HashSet<>();
-		p.underwater.clear();
-		p.problems=new ArrayList<>();
-		if (p.before==null) p.previous=p.need;
-		p.need=p.ledger.consumed();
+		need=p.ledger.consumed();
 		for (Filter f:p.plan.filters()) if (!p.filled.containsKey(f.pos().asLong()))
-			KIT.forEach((item,n)->p.need.merge(item,n,Integer::sum));
+			KIT.forEach((item,n)->need.merge(item,n,Integer::sum));
 	}
 
-	// Do not trust POWERED saved in a projection or forced into the world. Follow
-	// the two possible directions on this rail, including slope transitions.
-	private boolean supplied(BlockPos p,BlockState actual) {
-		if (!actual.get(Properties.POWERED)) return false;
-		if (world.isReceivingRedstonePower(p)) return true;
-		for (Direction d:Direction.Type.HORIZONTAL) {
-			if (!TrackSafety.onAxis(actual,d)) continue;
-			BlockPos at=p;
-			BlockState state=actual;
-			for (int step=0;step<8;step++) {
-				BlockPos next=at.offset(d);
-				if (TrackSafety.uphill(state)==d) next=next.up();
-				if (!loaded(world,next)) break;
-				state=world.getBlockState(next);
-				if (!TrackSafety.onAxis(state,d) || TrackSafety.uphill(state)==d.getOpposite()) {
-					next=next.down();
-					state=world.getBlockState(next);
-					if (!TrackSafety.onAxis(state,d) || TrackSafety.uphill(state)!=d.getOpposite()) break;
-				}
-				if (!state.get(Properties.POWERED)) break;
-				if (world.isReceivingRedstonePower(next)) return true;
-				at=next;
-			}
-		}
-		return false;
+	private void publish() {
+		if (p.before==null) p.previous=p.need;
+		p.need=need;
+		p.keep=keep;
+		p.blocked=blocked;
+		p.unknown=unknown;
+		p.underwater=underwater;
+		p.problems=problems;
+		p.surveyed=seen;
+		p.survey=survey;
 	}
 
 	boolean check(int budget) {
@@ -306,35 +296,36 @@ final class Site implements Terrain {
 			int index=i++;
 			if (!permit(config,world,actor,p.dimension,pos)) {
 				conflict=true;
-				p.blocked.add(key);
+				blocked.add(key);
 				problem(pos,"超出边界或施工权限不足，请改线");
 			}
 			if (available==0) {
-				if (p.unknown.isEmpty()) problem(pos,"待勘察，请到沿线再复核");
-				p.unknown.add(key);
-				if (cell!=null && index>=p.cursor) cost(p.need,cell.state());
+				if (unknown.isEmpty()) problem(pos,"待勘察，请到沿线再复核");
+				unknown.add(key);
+				if (cell!=null && index>=p.cursor) cost(need,cell.state());
 				continue;
 			}
 			BlockState old=world.getBlockState(pos);
+			if (!routing) survey=31*survey+key+Block.getRawIdFromState(old);
 			if (cell!=null && index<p.cursor && cell.state().getBlock() instanceof AbstractRailBlock) {
 				Direction high=TrackSafety.uphill(cell.state());
 				if (!cell.state().canPlaceAt(world,pos) || high!=null && !Block.hasTopRim(world,pos.offset(high))) {
 					unsafe=true;
-					p.blocked.add(key);
+					blocked.add(key);
 					problem(pos,"轨基已失去支撑，修复前不能通车");
 				} else if (p.stage==Stage.LOADED && old.isOf(Blocks.POWERED_RAIL)
-						&& !p.plan.controlledRails().contains(key) && !supplied(pos,old)) {
+						&& !p.plan.controlledRails().contains(key) && Traction.check(world,pos,old)!=Traction.ON) {
 					unsafe=true;
-					p.blocked.add(key);
+					blocked.add(key);
 					problem(pos,"牵引段动力铁轨未通电，请检查电源和轨道接缝");
 				}
 			}
-			if (cell!=null && cell.pier() && old.isOf(Blocks.WATER)) p.underwater.add(key);
+			if (cell!=null && cell.pier() && old.isOf(Blocks.WATER)) underwater.add(key);
 			if (cell==null) {
 				if (!old.isSolidBlock(world,pos)) {
 					unsafe=true;
 					problem(pos,"基础失去支撑，请调整桥梁并重审");
-					p.blocked.add(key);
+					blocked.add(key);
 				}
 				continue;
 			}
@@ -345,20 +336,23 @@ final class Site implements Terrain {
 				if (compatible(other) && (matches(cell,old) && occupied.state()==cell.state()
 					|| !occupied.pier() && !Material.machine(occupied.state()) && joinAt(other,pos))) continue;
 				conflict=true;
-				p.blocked.add(key);
+				blocked.add(key);
+				if (collision==null) collision="工程占地或净空重叠 "+pos.toShortString()+"，请调整线路或使用兼容接口";
 				problem(pos,"工程占地或净空重叠，请调整线路或使用兼容接口");
 			}
 			if (matches(cell,old) || index<p.cursor && Construction.intact(world,p,cell,old)) {
-				if (!old.isAir()) p.keep.add(key);
+				if (!old.isAir()) keep.add(key);
 			} else {
-				if (index>=p.cursor && !p.pending.contains(key)) cost(p.need,cell.state());
+				if (index>=p.cursor && !p.pending.contains(key)) cost(need,cell.state());
 				if (index<p.cursor || !replaceable(cell,old) || p.pending.contains(key)) {
-					p.blocked.add(key);
+					blocked.add(key);
 					problem(pos,index<p.cursor || p.pending.contains(key)?"已记账位置变化，手动恢复后复核":"请手动清除此处，含容器须自行处理");
 				}
 			}
 		}
-		return i>=total;
+		if (i<total) return false;
+		publish();
+		return true;
 	}
 
 	boolean joinAt(Project other,BlockPos pos) {

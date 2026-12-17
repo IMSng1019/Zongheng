@@ -8,6 +8,7 @@
 		"main": ["zongheng.modid.server.ServerCheck"],
 		"fabric-gametest": [
 			"zongheng.modid.server.IceGameTests",
+			"zongheng.modid.server.ProjectGameTests",
 			"zongheng.modid.server.RailGameTests",
 			"zongheng.modid.server.SurvivalGameTests",
 			"zongheng.modid.server.JunctionGameTests",
