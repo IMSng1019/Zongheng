@@ -1,0 +1,6 @@
+package zongheng.modid.template;
+
+public enum Kind {
+	STRAIGHT, CORNER, SLOPE, BRIDGE, BRIDGE_CORNER, BRIDGE_SLOPE,
+	JUNCTION, TEE, STATION, TUNNEL, SLOPE_TUNNEL, FILLER, UNKNOWN
+}

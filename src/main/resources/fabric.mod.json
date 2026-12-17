@@ -2,18 +2,12 @@
 	"schemaVersion": 1,
 	"id": "zongheng",
 	"version": "${version}",
-	"name": "Zongheng",
-	"description": "This is an example description! Tell everyone what your mod is about!",
-	"authors": [
-		"Me!"
-	],
-	"contact": {
-		"homepage": "https://fabricmc.net/",
-		"sources": "https://github.com/FabricMC/fabric-example-mod"
-	},
+	"name": "纵横 Zongheng",
+	"description": "规划双线铁路与冰船道，协作备料与施工。",
 	"license": "CC0-1.0",
 	"icon": "assets/zongheng/icon.png",
 	"environment": "*",
+	"mixins": ["zongheng.mixins.json"],
 	"entrypoints": {
 		"main": [
 			"zongheng.modid.Zongheng"
@@ -22,13 +16,9 @@
 			"zongheng.modid.client.ZonghengClient"
 		]
 	},
-	"mixins": [
-		"zongheng.mixins.json",
-		{
-			"config": "zongheng.client.mixins.json",
-			"environment": "client"
-		}
-	],
+	"suggests": {
+		"advanced_teleport": ">=1.2.0"
+	},
 	"depends": {
 		"fabricloader": ">=0.20.1",
 		"minecraft": "~1.20.4",

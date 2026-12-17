@@ -1,0 +1,134 @@
+package zongheng.modid.server;
+
+import net.minecraft.entity.player.PlayerInventory;
+import net.minecraft.item.*;
+import net.minecraft.registry.Registries;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.util.Identifier;
+import zongheng.modid.Receipt;
+
+import java.util.*;
+
+final class InventoryOps {
+	private final PlayerInventory bag;
+	private final ServerPlayerEntity player;
+	private final Store store;
+
+	InventoryOps(ServerPlayerEntity player,Store store) {
+		this.player=player;
+		this.bag=player.getInventory();
+		this.store=store;
+	}
+
+	private void flush() {
+		bag.markDirty();
+		player.currentScreenHandler.sendContentUpdates();
+		player.server.getPlayerManager().saveAllPlayerData();
+	}
+
+	// Save the intent before changing inventory. The receipt lives in the same
+	// player NBT as the inventory. Reconnect can distinguish either crash window.
+	private String begin(Project project,Map<String,Integer> items) {
+		String id=UUID.randomUUID().toString();
+		var transfer=new Store.Transfer(id,project==null?"":project.id,project==null?0:project.version,items);
+		if (store.data.transfers.putIfAbsent(player.getUuid(),transfer)!=null)
+			throw new IllegalStateException("上次背包操作尚未确认，请重新连接");
+		store.save();
+		return id;
+	}
+
+	private void commit(String id) {
+		((Receipt)player).zongheng$setReceipt(id);
+		flush();
+		recover();
+	}
+
+	void recover() {
+		UUID user=player.getUuid();
+		var transfer=store.data.transfers.get(user);
+		if (transfer==null) return;
+		if (transfer.receipt().equals(((Receipt)player).zongheng$getReceipt())) {
+			var refunds=store.data.refunds.computeIfAbsent(user,k->new TreeMap<>());
+			Project p=store.data.projects.get(transfer.project());
+			transfer.items().forEach((item,n)->{
+				if (transfer.project().isEmpty()) refunds.merge(item,-n,Integer::sum);
+				else if (p!=null && p.version==transfer.version() && p.canGive(user)) p.ledger.give(user,item,n);
+				else refunds.merge(item,n,Integer::sum);
+			});
+			refunds.values().removeIf(n->n==0);
+		}
+		store.data.transfers.remove(user);
+		store.save();
+	}
+
+	private int room(ItemStack stack) {
+		int free=0;
+		for (ItemStack s:bag.main) {
+			if (s.isEmpty()) free+=stack.getMaxCount();
+			else if (ItemStack.canCombine(s,stack)) free+=stack.getMaxCount()-s.getCount();
+		}
+		return free;
+	}
+
+	// insertStack may discard overflow in creative, so always reserve capacity first.
+	int claim() {
+		Map<String,Integer> refunds=store.data.refunds.get(player.getUuid());
+		if (refunds==null) return 0;
+		int total=0;
+		for (var e:new TreeMap<>(refunds).entrySet()) {
+			ItemStack stack=new ItemStack(Registries.ITEM.getOrEmpty(new Identifier(e.getKey())).orElseThrow());
+			int count=Math.min(room(stack),e.getValue());
+			if (count==0) continue;
+			String receipt=begin(null,Map.of(e.getKey(),count));
+			total+=count;
+			while (count>0) {
+				int n=Math.min(count,stack.getMaxCount());
+				bag.insertStack(stack.copyWithCount(n));
+				count-=n;
+			}
+			commit(receipt);
+		}
+		return total;
+	}
+
+	int give(Project p,String selection) {
+		String[] parts=selection.strip().split("\\s+");
+		int limit=parts.length==2?Integer.parseInt(parts[1]):Integer.MAX_VALUE;
+		Map<String,Integer> given=new HashMap<>();
+		Map<ItemStack,Integer> changes=new IdentityHashMap<>();
+		int count=0;
+		for (var stack:bag.main) {
+			if (stack.isEmpty() || stack.hasNbt()) continue;
+			String item=Site.id(stack.getItem());
+			if (!parts[0].isEmpty() && !parts[0].equals(item)) continue;
+			int due=p.ledger.missing(item,p.need.getOrDefault(item,0))-given.getOrDefault(item,0);
+			int n=Math.min(Math.min(due,stack.getCount()),limit-count);
+			if (n<=0) continue;
+			changes.put(stack,n);
+			count+=n;
+			given.merge(item,n,Integer::sum);
+		}
+		if (count==0) throw new IllegalArgumentException("背包中没有所缺普通材料，带自定义数据的物品不会收取");
+		String receipt=begin(p,given);
+		changes.forEach(ItemStack::decrement);
+		commit(receipt);
+		return count;
+	}
+
+	void tag(String label) {
+		var tag=Construction.tag(label,1);
+		for (int i=0;i<bag.main.size();i++) {
+			var stack=bag.main.get(i);
+			if (!stack.isOf(Items.NAME_TAG) || stack.hasNbt()) continue;
+			if (stack.getCount()==1) bag.setStack(i,tag);
+			else {
+				if (room(tag)<1) throw new IllegalArgumentException("请先腾出一个背包格");
+				stack.decrement(1);
+				bag.insertStack(tag);
+			}
+			flush();
+			return;
+		}
+		throw new IllegalArgumentException("需要普通命名牌一张");
+	}
+}

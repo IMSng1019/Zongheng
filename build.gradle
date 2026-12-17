@@ -4,6 +4,7 @@ plugins {
 }
 
 repositories {
+	mavenCentral()
 	// Add repositories to retrieve artifacts from in here.
 	// You should only use this when depending on other mods because
 	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
@@ -22,7 +23,60 @@ loom {
 	}
 }
 
+sourceSets {
+	gametest {
+		compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+		runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
+	}
+}
+
+loom {
+	mods {
+		zongheng_test { sourceSet sourceSets.gametest }
+	}
+	runs {
+		if (project.hasProperty('smokeServer')) {
+			server {
+				source sourceSets.gametest
+				vmArg '-Dzongheng.test.stop=true'
+				if (project.hasProperty('restartCheck')) vmArg '-Dzongheng.test.restart=true'
+			}
+		}
+		if (project.hasProperty('strictClient')) {
+			client {
+				runDir 'build/strict-client'
+				vmArg '-Dzongheng.test.strict=true'
+			}
+		}
+		gametest {
+			server()
+			name 'Zongheng GameTests'
+			source sourceSets.gametest
+			vmArg '-Dfabric-api.gametest'
+			vmArg "-Dfabric-api.gametest.report-file=${project.layout.buildDirectory.file('gametest-results.xml').get().asFile.absolutePath}"
+			runDir 'build/gametest'
+		}
+	}
+}
+
+def atp = file(findProperty('atpJar') ?: '../ATP/build/libs/advanced_teleport-1.2.0.jar')
+if (!atp.exists()) {
+	logger.warn("ATP 1.2.0 missing, building standalone edition")
+	sourceSets.main.java.exclude '**/AtpProvider.java'
+}
+
 dependencies {
+	if (atp.exists()) {
+		modCompileOnly files(atp)
+		if (project.hasProperty('withAtp')) {
+			modLocalRuntime files(atp)
+			runtimeOnly 'org.xerial:sqlite-jdbc:3.49.1.0'
+		}
+	}
+	testImplementation platform('org.junit:junit-bom:5.12.2')
+	testImplementation 'org.junit.jupiter:junit-jupiter'
+	testImplementation "net.fabricmc:fabric-loader-junit:${project.loader_version}"
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
@@ -32,7 +86,25 @@ dependencies {
 	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 }
 
+test {
+	useJUnitPlatform()
+}
+
+def templates = fileTree('litematic') { include '*.litematic' }
+def makeIndex = tasks.register('templateIndex') {
+	inputs.files(templates)
+	def index = layout.buildDirectory.file('templates/index.txt')
+	outputs.file(index)
+	doLast {
+		def names = templates.files.collect { it.name }.sort()
+		if (names.size() != 31) throw new GradleException("Expected 31 bundled templates")
+		index.get().asFile.setText(names.join('\n'), 'UTF-8')
+	}
+}
+
 processResources {
+	from(templates) { into 'data/zongheng/templates' }
+	from(makeIndex) { into 'data/zongheng/templates' }
 	def version = project.version
 	inputs.property "version", version
 
@@ -42,6 +114,7 @@ processResources {
 }
 
 tasks.withType(JavaCompile).configureEach {
+	it.options.encoding = 'UTF-8'
 	it.options.release = 17
 }
 
@@ -56,6 +129,8 @@ java {
 }
 
 jar {
+	exclude 'zongheng/modid/client/ClientCheck*.class'
+	exclude 'zongheng/modid/server/ClientCheckAtp*.class'
 	def projectName = project.name
 	inputs.property "projectName", projectName
 

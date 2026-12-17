@@ -1,0 +1,21 @@
+{
+	"schemaVersion": 1,
+	"id": "zongheng_test",
+	"version": "1.0.0",
+	"name": "纵横集成测试",
+	"environment": "server",
+	"entrypoints": {
+		"main": ["zongheng.modid.server.ServerCheck"],
+		"fabric-gametest": [
+			"zongheng.modid.server.IceGameTests",
+			"zongheng.modid.server.RailGameTests",
+			"zongheng.modid.server.SurvivalGameTests",
+			"zongheng.modid.server.JunctionGameTests",
+			"zongheng.modid.server.AtpGameTests"
+		]
+	},
+	"depends": {
+		"zongheng": "*",
+		"fabric-gametest-api-v1": "*"
+	}
+}
