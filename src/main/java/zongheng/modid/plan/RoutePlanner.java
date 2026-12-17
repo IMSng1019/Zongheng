@@ -16,7 +16,8 @@ public final class RoutePlanner {
 	private final Draft draft;
 	final Layout out;
 	final int width;
-	private final EnumMap<Kind, Piece> parts = new EnumMap<>(Kind.class);
+	private final EnumMap<Kind, List<Piece>> parts = new EnumMap<>(Kind.class);
+	final String strategy;
 	private final Map<BlockPos, EnumSet<Direction>> links = new LinkedHashMap<>();
 	private final Map<BlockPos, String> names = new HashMap<>();
 	private final Set<String> junctions = new HashSet<>();
@@ -27,6 +28,14 @@ public final class RoutePlanner {
 	private final Set<Integer> inserted = new HashSet<>();
 	private final Map<Piece, Bridge> spans = new IdentityHashMap<>();
 	private int length;
+	private long searchWork;
+
+	void work(int units) {
+		searchWork += units;
+		if (searchWork > Math.max(2_000_000L, out.maxCells * 160L)) {
+			throw new IllegalArgumentException("本次选段计算达到上限，请固定部分变体或拆分路线");
+		}
+	}
 
 	private record Leg(BlockPos a, BlockPos b, Direction dir, int run) {}
 
@@ -39,25 +48,53 @@ public final class RoutePlanner {
 
 	private RoutePlanner(Draft draft, List<Template> templates, Terrain terrain, int maxCells) {
 		this.draft = draft;
+		strategy = draft.choices().getOrDefault("@strategy", "ORIGINAL");
 		width = draft.width();
 		if (width != 0 && width != 5 && width != 7) throw new IllegalArgumentException("仅支持双线铁路及 5/7 格冰道");
 		out = new Layout(terrain, maxCells);
-		EnumMap<Kind, Template> choices = new EnumMap<>(Kind.class);
-		for (Template t : templates) {
-			if (width != t.width() && !(width > 0 && t.width() == -1 && t.kind() == Kind.STATION)) continue;
-			String selected = draft.choices().get(t.kind().name());
-			if (selected != null && !selected.isBlank() && !selected.equals(t.name())) continue;
-			Template current = choices.get(t.kind());
-			if (current == null || rank(t) > rank(current)) choices.put(t.kind(), t);
+		for (Kind kind : Kind.values()) {
+			List<Piece> group = new ArrayList<>();
+			String fixed = draft.choices().getOrDefault(kind.name(), "");
+			for (Template t : templates) {
+				if (t.kind() != kind || !fixed.isBlank() && !fixed.equals(t.name())) continue;
+				if (width != t.width() && !(width > 0 && t.width() == -1 && kind == Kind.STATION)) continue;
+				group.add(new Piece(t, width, part(Kind.STRAIGHT)));
+			}
+			group.sort(Comparator.comparingInt((Piece p) -> p.problem().isBlank() ? 0 : 1)
+					.thenComparingInt(p -> preferred(p) ? 0 : 1)
+					.thenComparingInt(this::rank));
+			parts.put(kind, List.copyOf(group));
 		}
-		choices.forEach((k, t) -> parts.put(k, new Piece(t, width)));
 	}
 
-	private static int rank(Template t) {
-		int priority = t.ports().isEmpty() ? -100 : 0;
-		if (t.name().contains("单")) priority += 4;
-		if (t.name().contains("完整红石") || t.name().contains("0.25")) priority += 6;
-		return priority;
+	int rank(Piece p) {
+		return switch (strategy) {
+			case "ECONOMY" -> p.materials;
+			case "MINIMAL" -> p.derived ? p.blocks.size() : 0;
+			default -> p.derived ? 2 : p.t.kind() == Kind.STATION && p.blocks.values().stream().noneMatch(s ->
+					s.isOf(Blocks.STICKY_PISTON) || s.isOf(Blocks.REPEATER) || s.isOf(Blocks.COMPARATOR)) ? 1 : 0;
+		};
+	}
+
+	int clearance(BlockPos pos) {
+		if (out.terrain.blocked(pos)) return 1_000;
+		return out.terrain.solid(pos) ? 1 : 0;
+	}
+
+	boolean preferred(Piece p) {
+		return p.t.name().equals(draft.choices().get("@prefer." + p.t.kind().name()));
+	}
+
+	boolean hasPreference(Kind kind) {
+		return !draft.choices().getOrDefault("@prefer." + kind.name(), "").isBlank();
+	}
+
+	boolean fixed(Kind kind) {
+		return !draft.choices().getOrDefault(kind.name(), "").isBlank();
+	}
+
+	List<Piece> options(Kind kind) {
+		return parts.getOrDefault(kind, List.of());
 	}
 
 	public static Plan plan(Draft draft, List<Template> templates, Terrain terrain, int maxCells) {
@@ -91,7 +128,7 @@ public final class RoutePlanner {
 		price(extended, 1, difference);
 		difference.values().removeIf(n -> n == 0);
 		return new Plan(cells, issues, extended.filters(), base.centers(), extended.supports(), extended.junctions(), difference,
-				extended.stationStops());
+				extended.stationStops(), extended.controlledRails());
 	}
 
 	private static void price(Plan plan, int sign, Map<String, Integer> result) {
@@ -114,7 +151,8 @@ public final class RoutePlanner {
 	}
 
 	Piece part(Kind k) {
-		return parts.get(k);
+		var group = options(k);
+		return group.isEmpty() ? null : group.get(0);
 	}
 
 	void bridge(Piece piece, BlockPos origin, BlockRotation rotation) {
@@ -159,6 +197,8 @@ public final class RoutePlanner {
 		Span span = new Span(this);
 		for (int i = 0; i < legs.size(); i++) {
 			Leg leg = legs.get(i);
+			// A later leg can cross the same X/Z at another height.
+			span.levels.clear();
 			int start = 0, end = leg.run;
 			while (start <= end && reserved.contains(leg.a.offset(leg.dir, start))) start++;
 			while (end >= start && reserved.contains(leg.b.offset(leg.dir, end - leg.run))) end--;
@@ -184,7 +224,10 @@ public final class RoutePlanner {
 			}
 			for (int n = i == 0 ? 0 : 1; n <= leg.run; n++) {
 				BlockPos base = leg.a.offset(leg.dir, n);
-				BlockPos dest = n == leg.run ? leg.b : span.levels.getOrDefault(base, base);
+				// Slope samples cover only the free span. Its reserved end
+				// (bend, station or junction) lies entirely at the exit level.
+				BlockPos dest = n == leg.run || n > end
+						? base.withY(leg.b.getY()) : span.levels.getOrDefault(base, base);
 				out.centers.add(dest);
 				out.ground(dest);
 				if (leg.a.getY() != leg.b.getY() && n > 0 && n < leg.run) {
@@ -196,6 +239,7 @@ public final class RoutePlanner {
 				}
 			}
 		}
+		TrackSafety.inspect(out, width);
 		return out.finish();
 	}
 
@@ -235,19 +279,43 @@ public final class RoutePlanner {
 	private void fixed(BlockPos at, EnumSet<Direction> directions, Kind kind) {
 		if (kind == Kind.TEE || kind == Kind.JUNCTION) out.junctions.add(at);
 		Piece piece = part(kind);
-		if (piece == null && kind == Kind.TEE && width == 0 && part(Kind.JUNCTION) != null) {
+		if (piece == null && !fixed(kind) && kind == Kind.TEE && width == 0 && part(Kind.JUNCTION) != null) {
 			// No verified three-arm wiring. Preserve the complete four-arm machine.
 			directions.addAll(Piece.SIDES);
 			piece = part(Kind.JUNCTION);
 			out.warn(at, "本套无铁路丁字机，保留完整四向机器和备用出口，通车前请确认行车方向");
 		}
-		if (piece == null && width > 0 && kind != Kind.STATION && part(Kind.STRAIGHT) != null && part(Kind.STRAIGHT).cuttable()) {
+		if (piece == null && !fixed(kind) && width > 0 && kind != Kind.STATION && part(Kind.STRAIGHT) != null && part(Kind.STRAIGHT).cuttable()) {
 			iceIntersection(at, directions);
 			return;
 		}
+		long bestCost = Long.MAX_VALUE;
+		for (Piece candidate : options(kind)) {
+			if (!candidate.problem().isBlank() || candidate.rotation(directions) == null ||
+					!candidate.ports.stream().allMatch(candidate::connects) || candidate.passageProblem() != null) continue;
+			BlockRotation rotation = candidate.rotation(directions);
+			BlockPos anchor = candidate.center();
+			long cost = 0;
+			for (Port port : candidate.ports) {
+				BlockPos delta = port.center().subtract(anchor).rotate(rotation);
+				Direction d = rotation.rotate(port.outward());
+				int span = Profile.projection(delta,BlockPos.ORIGIN,d);
+				if (span < 0 || !at.offset(d,span).equals(at.add(delta))) cost += 100_000_000L;
+				for (int i = 1; i <= span; i++) if (reserved.contains(at.offset(d,i))) cost += 100_000_000L;
+			}
+			if (strategy.equals("CLEARANCE")) {
+				work(candidate.blocks.size());
+				for (BlockPos pos : candidate.blocks.keySet()) cost += clearance(at.add(pos.subtract(anchor).rotate(rotation)));
+			}
+			if (preferred(candidate)) cost -= 10_000_000L;
+			if (cost >= bestCost) continue;
+			bestCost = cost;
+			piece = candidate;
+			if (!strategy.equals("CLEARANCE") && cost <= 0) break;
+		}
 		BlockRotation turn = piece == null ? null : piece.rotation(directions);
-		if (piece != null && !piece.t.problem().isBlank()) {
-			out.error(at, piece.t.name() + " · " + piece.t.problem());
+		if (piece != null && !piece.problem().isBlank()) {
+			out.error(at, piece.t.name() + " · " + piece.problem());
 			return;
 		}
 		if (turn == null || !piece.ports.stream().allMatch(piece::connects)) {
@@ -258,7 +326,8 @@ public final class RoutePlanner {
 				case TEE -> "丁字口";
 				default -> "四向路口";
 			};
-			out.error(at, "本套缺少有效的" + missing + "接口，请补充或校正模板");
+			out.error(at, (fixed(kind) ? "所固定的 " + draft.choices().get(kind.name()) + " 缺少有效的" : "本套缺少有效的")
+					+ missing + "接口，请补充或校正模板");
 			return;
 		}
 		if (piece.derived && part(Kind.STRAIGHT) == null) {
@@ -296,11 +365,13 @@ public final class RoutePlanner {
 			bridge(piece, origin, turn);
 			return;
 		}
-		String name = piece.t.name();
+		String name = piece.source(turn, at);
 		boolean derived = piece.derived || piece.t.kind() != kind;
 		for (var pair : piece.blocks.entrySet()) {
 			BlockPos p = origin.add(pair.getKey().rotate(turn));
 			BlockState state = StateRotation.rotate(pair.getValue(), turn);
+			if ((kind==Kind.STATION || kind==Kind.JUNCTION || kind==Kind.TEE) && piece.t.machine()
+					&& state.isOf(Blocks.POWERED_RAIL)) out.controlledRails.add(p.asLong());
 			if (kind == Kind.JUNCTION || kind == Kind.TEE) {
 				// Lower rails in the redstone machine are internal, not headroom for players.
 				if (p.getY() < at.getY()) {

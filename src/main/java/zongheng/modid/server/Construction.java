@@ -10,10 +10,11 @@ import net.minecraft.text.Text;
 import net.minecraft.util.math.BlockPos;
 import zongheng.modid.Model.*;
 import zongheng.modid.template.Material;
+import zongheng.modid.plan.TrackSafety;
 
 import java.util.*;
 
-final class Construction {
+public final class Construction {
 	private final Config config;
 	private final Store store;
 	Construction(Config config, Store store) {
@@ -24,7 +25,7 @@ final class Construction {
 	static Plan ordered(Plan plan) {
 		List<Cell> cells=new ArrayList<>(plan.cells());
 		cells.sort(Comparator.comparingInt((Cell c)->priority(c.state())).thenComparingInt(c->c.pos().getY()));
-		return new Plan(cells,plan.issues(),plan.filters(),plan.centers(),plan.supports(),plan.junctions(),plan.extensionCost(),plan.stationStops());
+		return new Plan(cells,plan.issues(),plan.filters(),plan.centers(),plan.supports(),plan.junctions(),plan.extensionCost(),plan.stationStops(),plan.controlledRails());
 	}
 
 	private static int priority(BlockState s) {
@@ -37,7 +38,7 @@ final class Construction {
 		return 1;
 	}
 
-	static boolean stable(Cell c,BlockState actual) {
+	public static boolean stable(Cell c,BlockState actual) {
 		if (Site.matches(c,actual)) return true;
 		if (c.state().getBlock()!=actual.getBlock()) return false;
 		if (actual.isOf(Blocks.RAIL) && c.source().contains("路口")) return true;
@@ -195,6 +196,11 @@ final class Construction {
 			store.progress(p);
 			try {
 				for (var c:batch) {
+					if (c.state().getBlock() instanceof AbstractRailBlock) {
+						var high=TrackSafety.uphill(c.state());
+						if (!c.state().canPlaceAt(w,c.pos()) || high!=null && !Block.hasTopRim(w,c.pos().offset(high)))
+							throw new IllegalStateException("铁轨缺少支撑，请先复核轨基 "+c.pos().toShortString());
+					}
 					if (!Site.replaceable(c,w.getBlockState(c.pos())) ||
 							!w.setBlockState(c.pos(),c.state(),Block.NOTIFY_LISTENERS|Block.FORCE_STATE|Block.SKIP_DROPS))
 						throw new IllegalStateException("放置失败，复核坐标 "+c.pos().toShortString());
@@ -219,6 +225,10 @@ final class Construction {
 				if (!intact(w,p,c,w.getBlockState(c.pos()))) throw new IllegalStateException("结构已改变 "+c.pos().toShortString()+
 					" · "+c.state()+" → "+w.getBlockState(c.pos()));
 				if (Material.machine(c.state()) || c.state().isOf(Blocks.REDSTONE_BLOCK)) w.updateNeighbors(c.pos(),c.state().getBlock());
+				// FORCE_STATE preserves rail shapes while supports and switches are incomplete.
+				// Re-evaluate traction after the last component is in place. Do not pulse a machine.
+				if (c.state().isOf(Blocks.POWERED_RAIL) && !p.plan.controlledRails().contains(c.pos().asLong()))
+					w.updateNeighbor(c.pos(),w.getBlockState(c.pos().down()).getBlock(),c.pos().down());
 			}
 			if (p.wake==n) {
 				p.stage=Stage.BUILT;

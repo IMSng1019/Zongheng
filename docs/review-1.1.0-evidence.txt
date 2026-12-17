@@ -1,0 +1,56 @@
+Zongheng · 7fc9c11 · 1.1.0
+
+Baseline · test gametestClasses --offline
+zongheng.modid.plan.RoutePlannerTest tests=22 failures=0 errors=0 skipped=0
+zongheng.modid.server.RoadGeometryTest tests=3 failures=0 errors=0 skipped=0
+zongheng.modid.server.WorksTest tests=6 failures=0 errors=0 skipped=0
+zongheng.modid.template.TemplateReviewTest tests=8 failures=0 errors=0 skipped=0
+zongheng.modid.template.TemplatesTest tests=4 failures=0 errors=0 skipped=0
+
+Inspection · test --offline -I build/inspection/inspect.gradle --tests *InspectionTest
+FAIL slopeRenameDoesNotChangeComputedPitch() org.opentest4j.AssertionFailedError: expected: <4> but was: <3>
+PASS ordinaryRailOnContinuousFoundationIsAccepted()
+FAIL automaticChoiceMustTryFittingSlopeFromSameSet() org.opentest4j.AssertionFailedError: [Issue[pos=BlockPos{x=0, y=64, z=0}, reason=高差 5 格须 20 格坡道，还差 10 格，请移动控制点, blocking=true]] ==> expected: <true> but was: <false>
+FAIL lengthSearchCensus() org.opentest4j.AssertionFailedError: solvable=57 missed=33 missing=[9, 12, 15, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 34, 36, 37, 39, 41, 42, 44, 45, 47, 49, 50, 52, 53, 55, 57, 58, 60, 61, 63] impossible accepted=[] ==> expected: <true> but was: <false>
+FAIL localBridgeLockCannotBeSplitByVerticalExtension() org.opentest4j.AssertionFailedError: stretched across forbidden y2/y3 boundary, 96 cells added, [Issue[pos=BlockPos{x=-2, y=41, z=2}, reason=桥墩落点 · 仅延长墩身 8 层, blocking=false], Issue[pos=BlockPos{x=0, y=64, z=-1}, reason=接岸点 · 复核两轨下方的地面支撑, blocking=false], Issue[pos=BlockPos{x=0, y=64, z=13}, reason=接岸点 · 复核两轨下方的地面支撑, blocking=false]] ==> expected: <true> but was: <false>
+PASS protectedThreeBlockFillerIsEnoughForEightPlusSix()
+FAIL fullPoweredStraightMustRejectMissingPower() org.opentest4j.AssertionFailedError: accepted 16 unpowered powered rails [] ==> expected: <true> but was: <false>
+FAIL shortFillCannotCountDisconnectedRedstoneDecoration() org.opentest4j.AssertionFailedError: accepted 6 unpowered rails, closest redstone at least 4 blocks away [] ==> expected: <true> but was: <false>
+FAIL lockedEightAndThreeHaveAValidFourByThreeSolution() org.opentest4j.AssertionFailedError: [Issue[pos=BlockPos{x=0, y=64, z=11}, reason=a 禁止裁切，还差 7 格，请指定短段或移动控制点, blocking=true]] ==> expected: <true> but was: <false>
+FAIL exclusionMustKeepStopOutsideExcludedRegion() org.opentest4j.AssertionFailedError: expected: <[BlockPos{x=1, y=1, z=2}, BlockPos{x=3, y=1, z=4}]> but was: <[BlockPos{x=1, y=1, z=4}, BlockPos{x=3, y=1, z=4}]>
+FAIL userSetPackedIceDoesNotIntroduceBlueIce() org.opentest4j.AssertionFailedError: expected: <0> but was: <125>
+FAIL validStationVariantIsPreferredOverBrokenVariant() org.opentest4j.AssertionFailedError: [Issue[pos=BlockPos{x=0, y=64, z=0}, reason=a-station · 双线内部断轨、坡度错误或净空不足 1, 1, 0 → 1, 1, 8, blocking=true]] ==> expected: <true> but was: <false>
+FAIL sameGzipPayloadDifferentHeaderKeepsShoreMask() org.opentest4j.AssertionFailedError: same selection, extra coal 6 ==> expected: <668> but was: <980>
+FAIL airBorderOnUnchangedJunctionKeepsFilterRecipe() org.opentest4j.AssertionFailedError: expected: <12> but was: <0>
+FAIL bottomSlabCannotSupportTrack() org.opentest4j.AssertionFailedError: accepted bottom slab as rail support ==> expected: <false> but was: <true>
+FAIL parallelSamplesNeedSplitOrAmbiguityWarning() org.opentest4j.AssertionFailedError: single accepted sample x=27 blocks=126 ports=[Port[center=BlockPos{x=2, y=1, z=0}, outward=north], Port[center=BlockPos{x=2, y=1, z=8}, outward=south]] ==> expected: <true> but was: <false>
+
+Client · runClient --offline -I build/inspection/client.gradle
+[00:40:11] [Render thread/INFO] (zongheng) 纵横客户端测试 · 已收到服务端预览 596 格
+[00:40:12] [Render thread/INFO] (zongheng) INSPECT click point undo=[Draft[title=新线路, preset=default, width=0, points=[Point[pos=BlockPos{x=-12, y=-58, z=-16}, station=false, xFirst=true, junction=], Point[pos=BlockPos{x=24, y=-58, z=4}, station=false, xFirst=true, junction=]], choices={}, names={}]], dirty=false
+[00:40:12] [Render thread/INFO] (zongheng) INSPECT dragging scene=null, positions=[Point[pos=BlockPos{x=-12, y=-58, z=-16}, station=false, xFirst=true, junction=], Point[pos=BlockPos{x=24, y=-55, z=4}, station=false, xFirst=true, junction=]]
+[00:40:14] [Render thread/INFO] (zongheng) INSPECT new preview Draft[title=新线路, preset=default, width=0, points=[Point[pos=BlockPos{x=-12, y=-58, z=-16}, station=false, xFirst=true, junction=], Point[pos=BlockPos{x=24, y=-55, z=4}, station=false, xFirst=true, junction=]], choices={}, names={}] beforeCells=596 problems=[]
+[00:40:14] [Render thread/INFO] (zongheng) INSPECT compare=BEFORE dirty=true
+[00:40:15] [Render thread/INFO] (zongheng) INSPECT action=CHECK editor=[Point[pos=BlockPos{x=-12, y=-58, z=-16}, station=false, xFirst=true, junction=], Point[pos=BlockPos{x=24, y=-58, z=4}, station=false, xFirst=true, junction=]], dirty=false, undo=[], equals original=true
+[00:40:15] [Render thread/INFO] (zongheng) INSPECT 3D inverse at 0deg offset BlockPos{x=20, y=69, z=0} -> BlockPos{x=15, y=64, z=-6}
+[00:40:15] [Render thread/INFO] (zongheng) INSPECT 3D inverse at 90deg offset BlockPos{x=20, y=69, z=0} -> BlockPos{x=14, y=64, z=5}
+[00:40:15] [Render thread/INFO] (zongheng) INSPECT 3D inverse at 180deg offset BlockPos{x=20, y=69, z=0} -> BlockPos{x=25, y=64, z=6}
+[00:40:15] [Render thread/INFO] (zongheng) INSPECT 3D inverse at 270deg offset BlockPos{x=20, y=69, z=0} -> BlockPos{x=26, y=64, z=-5}
+[00:40:15] [Render thread/INFO] (zongheng) INSPECT 6801 visible -> 3401 sampled, contains center+1=false
+[00:40:16] [Render thread/INFO] (zongheng) INSPECT collect mode=0 cells=85701 visible=6617 median=1531us p95=3745us
+[00:40:16] [Render thread/INFO] (zongheng) INSPECT collect mode=1 cells=85701 visible=260 median=960us p95=2142us
+[00:40:16] [Render thread/INFO] (zongheng) INSPECT workshop before rotation mark=null at 167 90
+[00:40:16] [Render thread/INFO] (zongheng) INSPECT workshop after rotation mark=BlockPos{x=0, y=0, z=0}
+
+GameTest · runGametest --offline -I build/inspection/game.gradle
+[00:36:46] [Server thread/INFO] (zongheng) INSPECT NoPower approval=READY costs={minecraft:powered_rail=16, minecraft:stone=64} issues=[]
+[00:36:46] [Server thread/INFO] (zongheng) INSPECT Slab approval=READY costs={minecraft:rail=16, minecraft:stone=63, minecraft:stone_slab=1} issues=[]
+[00:36:47] [Server thread/INFO] (zongheng) INSPECT NoPower stage=LOADED spent={minecraft:powered_rail=16, minecraft:stone=64}
+[00:36:47] [Server thread/INFO] (zongheng) INSPECT NoPower unpowered=16 cart initially at (-5542319.5, 245.125, -4467901.5) control=(-5542327.5, 245.125, -4467901.5)
+[00:36:47] [Server thread/INFO] (zongheng) INSPECT Slab stage=LOADED spent={minecraft:rail=16, minecraft:stone=63, minecraft:stone_slab=1}
+[00:36:47] [Server thread/INFO] (zongheng) INSPECT Slab actual rail=Block{minecraft:rail}[shape=north_south,waterlogged=false] legal placement=false at BlockPos{x=-5542269, y=245, z=-4467900}
+[00:36:47] [Server thread/INFO] (zongheng) INSPECT Slab after neighbor update=Block{minecraft:air}
+[00:36:47] [Server thread/INFO] (zongheng) INSPECT Slab final stage=LOADED note=装填完成。调试站内设备，试车确认各方向通行和回牌后验收 spent={minecraft:rail=16, minecraft:stone=63, minecraft:stone_slab=1}
+[00:36:47] [Server thread/INFO] (zongheng) INSPECT test travel=0.3269246080890298 control travel=9.540000008419156 after 25 ticks
+[00:36:47] [Server thread/INFO] (zongheng) INSPECT NoPower final stage=OPEN note=已通过试车验收 spent={minecraft:powered_rail=16, minecraft:stone=64}
+[00:36:47] [Server thread/INFO] (Minecraft) All 2 required tests passed :)

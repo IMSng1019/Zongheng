@@ -14,6 +14,15 @@ final class Project {
 	Project operating;
 	int nextVersion, beforeVersion;
 	transient List<Cell> beforeCells=List.of();
+	transient Map<Long,List<BlockPos>> beforeStops=Map.of();
+	transient List<Filter> beforeFilters=List.of();
+
+	void previousPlan(int version,Plan previousPlan) {
+		beforeVersion=version;
+		beforeCells=previousPlan.cells();
+		beforeStops=previousPlan.stationStops();
+		beforeFilters=previousPlan.filters();
+	}
 	Stage stage=Stage.DRAFT;
 	Map<String,Integer> need = new TreeMap<>(), previous = new TreeMap<>();
 	Ledger ledger = new Ledger();
@@ -70,9 +79,9 @@ final class Project {
 	View view(UUID user) {
 		List<Issue> all=new ArrayList<>(plan.issues());
 		all.addAll(problems);
-		var displayed=new Plan(plan.cells(),all,plan.filters(),plan.centers(),plan.supports(),plan.junctions(),plan.extensionCost(),plan.stationStops());
+		var displayed=new Plan(plan.cells(),all,plan.filters(),plan.centers(),plan.supports(),plan.junctions(),plan.extensionCost(),plan.stationStops(),plan.controlledRails());
 		return new View(info(user),displayed,before,previous,need,ledger.totals(null),ledger.totals(user),keep,blocked,unknown,
-			underwater,added,released,beforeCells);
+			underwater,added,released,beforeCells,beforeVersion,beforeStops,beforeFilters);
 	}
 
 	Map<Long,Cell> index() {

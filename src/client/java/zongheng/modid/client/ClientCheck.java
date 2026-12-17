@@ -39,6 +39,8 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 	private int rideTicks;
 	private java.util.concurrent.CompletableFuture<Void> fixture;
 	private zongheng.modid.server.ClientCheckAtp strict;
+	private final ClientCheckWorkshop workshop=new ClientCheckWorkshop();
+	private Draft baseline,changed;
 
 	ClientCheck(Function<MinecraftClient,Editor> open) {
 		this.open=open;
@@ -106,7 +108,72 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					screenshot(mc,"model");
 					Zongheng.LOGGER.info("纵横客户端测试 · 完成预览与视图切换");
 					editor.send(SAVE);
-					step=6;
+					step=40;
+				}
+				case 40 -> {
+					if (editor.lastReply()==null) return;
+					baseline=editor.lastReply().view().info().draft();
+					var cam=(MapCamera)field("cam");
+					var end=baseline.points().get(1).pos();
+					int x=cam.px(end),y=cam.py(end);
+					click(x,y);
+					if (!((java.util.Deque<?>)field("undo")).isEmpty()) throw new IllegalStateException("单击污染撤销栈");
+					editor.mouseClicked(x,y-23,0);
+					editor.mouseDragged(x,y-36,0,0,-13);
+					if (editor.scene==null) throw new IllegalStateException("调高期间模型消失");
+					wait=5;
+					step++;
+				}
+				case 41 -> {
+					screenshot(mc,"drag");
+					editor.mouseReleased(0,0,0);
+					wait=12;
+					step++;
+				}
+				case 42 -> {
+					if (editor.lastReply()==null) return;
+					if (editor.lastReply().action()!=PREVIEW) throw new IllegalStateException("改线预览缺失");
+					changed=editor.lastReply().view().info().draft();
+					checkPicks(editor.lastReply().view());
+					if (changed.points().get(1).pos().getY()<=baseline.points().get(1).pos().getY())
+						throw new IllegalStateException("手柄调高失败");
+					click(editor.mapW+14,57);
+					wait=5;
+					step++;
+				}
+				case 43 -> {
+					if (!((ElevationChart)field("chart")).open) throw new IllegalStateException("未展开纵断面");
+					screenshot(mc,"profile");
+					compare("BEFORE");
+					editor.send(CHECK);
+					step++;
+				}
+				case 44 -> {
+					if (editor.lastReply()==null) return;
+					if (editor.lastReply().view()==null || !changed.equals(invoke("draft")) || !(boolean)field("dirty") ||
+							!field("compare").toString().equals("BEFORE")) throw new IllegalStateException("复核覆盖改线");
+					compare("CHANGES");
+					editor.send(CHECK);
+					step++;
+					wait=8;
+				}
+				case 45 -> {
+					if (editor.lastReply()==null) return;
+					if (!changed.equals(invoke("draft")) || !(boolean)field("dirty") || !field("compare").toString().equals("CHANGES"))
+						throw new IllegalStateException("差异复核丢失草稿");
+					screenshot(mc,"changes");
+					compare("CURRENT");
+					invoke("back");
+					if (!baseline.equals(invoke("draft")) || (boolean)field("dirty")) throw new IllegalStateException("撤销未恢复基线");
+					Zongheng.LOGGER.info("纵横客户端测试 · 调高保留模型、纵断面、两种版本对照复核及撤销通过");
+					step++;
+				}
+				case 46 -> {
+					if (workshop.tick(mc,editor)) {
+						editor.send(GET);
+						wait=6;
+						step=6;
+					}
 				}
 				case 100 -> {
 					if (fixture!=null && !fixture.isDone()) return;
@@ -150,7 +217,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				editor.send(GIVE);
 			}
 			case 7 -> {
-				if (view!=null || !reply.message().contains("交料")) throw new IllegalStateException("draft can deposit");
+				if (view!=null || !reply.message().contains("交料")) throw new IllegalStateException("unexpected draft deposit response "+reply.message());
 				editor.send(SUBMIT);
 			}
 			case 8 -> {
@@ -216,7 +283,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 			}
 			case 17 -> {
 				if (!view.blocked().isEmpty() || !view.unknown().isEmpty() || !view.given().equals(view.need()))
-					throw new IllegalStateException("final review or material discrepancy");
+					throw new IllegalStateException("final review or material discrepancy "+view.plan().issues().stream().limit(5).toList()+" "+view.given()+"/"+view.need());
 				Zongheng.LOGGER.info("纵横客户端测试 · 续建后复核通过，工程共 {} 格，实体方块 {}，实交 {}",view.info().total(),view.keep().size(),view.given());
 				var points=view.info().draft().points();
 				fixture=server.submit(() -> {
@@ -295,6 +362,59 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		cart.setVelocity(dx,0,dz);
 		if (!world.spawnEntity(cart)) throw new IllegalStateException("cannot spawn test cart");
 		return cart;
+	}
+
+	private void checkPicks(View view) throws ReflectiveOperationException {
+		var cam=(MapCamera)field("cam");
+		var method=Editor.class.getDeclaredMethod("snappable",double.class,double.class);
+		method.setAccessible(true);
+		var target=view.plan().centers().get(19);
+		for (int i=0;i<4;i++) {
+			var hits=(java.util.List<?>)method.invoke(editor,cam.sx(target.getX(),target.getZ()),
+				cam.sy(target.getX(),target.getY(),target.getZ()));
+			if (hits.isEmpty()) throw new IllegalStateException("漏选实际坡道");
+			var hit=hits.get(0);
+			if (!target.equals(hit.getClass().getDeclaredMethod("pos").invoke(hit)))
+				throw new IllegalStateException("坡道逆投影偏移");
+			cam.rotate(Math.PI/.024,0);
+		}
+		var cells=java.util.stream.IntStream.range(0,6801).mapToObj(i->new Cell(new BlockPos(i%83,70,i/83),
+			Blocks.STONE.getDefaultState(),"测试",false,false)).toList();
+		Cell bad=cells.get(3401);
+		var plan=new Plan(cells,java.util.List.of(),java.util.List.of(),java.util.List.of(),java.util.List.of());
+		var scene=new Blueprint(new View(view.info(),plan,null,java.util.Map.of(),java.util.Map.of(),java.util.Map.of(),java.util.Map.of(),
+			java.util.Set.of(),java.util.Set.of(bad.pos().asLong()),java.util.Set.of(),java.util.Set.of(),0,0,java.util.List.of()));
+		var testCam=new MapCamera();
+		testCam.layout(285,198);
+		testCam.focus(new BlockPos(41,70,41));
+		testCam.zoom=.8;
+		var collect=Blueprint.class.getDeclaredMethod("collect",MapCamera.class,int.class,int.class,Clip.class,boolean.class);
+		collect.setAccessible(true);
+		collect.invoke(scene,testCam,285,198,new Clip(),false);
+		var visible=Blueprint.class.getDeclaredField("visible");
+		visible.setAccessible(true);
+		var list=(java.util.List<?>)visible.get(scene);
+		if (list.size()>=6801 || !list.contains(bad)) throw new IllegalStateException("远景冲突被遗漏");
+		Zongheng.LOGGER.info("纵横客户端测试 · 四方向坡道选点正确，6801 格聚合到 {} 格，唯一冲突仍可见",list.size());
+	}
+
+	private Object field(String name) throws ReflectiveOperationException {
+		var f=Editor.class.getDeclaredField(name);
+		f.setAccessible(true);
+		return f.get(editor);
+	}
+
+	private Object invoke(String name) throws ReflectiveOperationException {
+		var m=Editor.class.getDeclaredMethod(name);
+		m.setAccessible(true);
+		return m.invoke(editor);
+	}
+
+	private void compare(String name) throws ReflectiveOperationException {
+		var type=field("compare").getClass();
+		var m=Editor.class.getDeclaredMethod("compare",type);
+		m.setAccessible(true);
+		m.invoke(editor,java.util.Arrays.stream(type.getEnumConstants()).filter(e->name.equals(e.toString())).findFirst().orElseThrow());
 	}
 
 	private void click(int x,int y) {

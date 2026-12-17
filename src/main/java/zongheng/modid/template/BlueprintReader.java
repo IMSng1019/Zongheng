@@ -29,18 +29,17 @@ final class BlueprintReader {
 	private int remainingVolume = MAX_VOLUME;
 	private int remainingBlocks = MAX_BLOCKS;
 	private int remainingParts = MAX_PARTS;
-	private boolean knownBank;
-	private boolean knownBridge;
+	private final boolean raw;
 
 	record Region(String source, String name, BlockPos origin, BlockPos size, Map<BlockPos, BlockState> blocks,
 			int skipped, boolean hadWater) {}
 
-	// Environmental masks are safe only for the exact supplied selections.
-	// A renamed copy still matches, but a different shore with a stone deck does not.
-	private static final class Originals {
-		static final byte[] APPROACH = Templates.resource("入海 斜坡 接桥.litematic");
-		static final byte[] STATION = Templates.resource("铁路车站（含完整红石结构）.litematic");
-		static final byte[] BRIDGE = Templates.resource("直线 桥2.litematic");
+	BlueprintReader() {
+		this(false);
+	}
+
+	BlueprintReader(boolean raw) {
+		this.raw = raw;
 	}
 
 	List<Region> read(String file, byte[] bytes) {
@@ -52,8 +51,6 @@ final class BlueprintReader {
 			String name = file.substring(0, dot);
 			String ext = file.substring(dot).toLowerCase(Locale.ROOT);
 			require(bytes != null && bytes.length >= 3 && bytes.length <= 4 * 1024 * 1024, "单个文件应在 4 MiB 以内");
-			knownBank = Arrays.equals(bytes, Originals.APPROACH) || Arrays.equals(bytes, Originals.STATION);
-			knownBridge = Arrays.equals(bytes, Originals.BRIDGE);
 			boolean gzip = bytes[0] == (byte) 0x1f && bytes[1] == (byte) 0x8b;
 			byte[] data;
 			try (var stream = new ByteArrayInputStream(bytes);
@@ -154,10 +151,16 @@ final class BlueprintReader {
 	private Region finish(String file, String name, BlockPos origin, BlockPos size, Map<BlockPos, BlockState> blocks) {
 		int before = blocks.size();
 		boolean wet = blocks.values().stream().anyMatch(s -> s.isOf(Blocks.WATER));
-		blocks.values().removeIf(s -> AQUATIC.contains(s.getBlock()) ||
-				knownBank && BANK.contains(s.getBlock()) || knownBridge && s.isOf(Blocks.GRASS_BLOCK));
+		if (!raw) stripEnvironment(Fingerprints.match(blocks).name(), blocks);
 		require(!blocks.isEmpty(), "未找到可施工方块");
 		return new Region(file, name, origin, size, blocks, before - blocks.size(), wet);
+	}
+
+	static void stripEnvironment(String known, Map<BlockPos,BlockState> blocks) {
+		boolean shore = known.equals("入海 斜坡 接桥") || known.equals("铁路车站（含完整红石结构）");
+		boolean bridge = known.equals("直线 桥2");
+		blocks.values().removeIf(s -> AQUATIC.contains(s.getBlock()) ||
+				shore && BANK.contains(s.getBlock()) || bridge && s.isOf(Blocks.GRASS_BLOCK));
 	}
 
 	private void put(Map<BlockPos, BlockState> blocks, BlockPos p, BlockState state) {

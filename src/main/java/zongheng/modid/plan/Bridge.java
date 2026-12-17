@@ -72,7 +72,7 @@ final class Bridge {
 	}
 
 	void place(Layout out, BlockPos origin, BlockRotation rotation) {
-		String name = piece.t.name();
+		String name = piece.source(rotation,origin.add(piece.center().rotate(rotation)));
 		if (groups.isEmpty()) out.error(origin, name + " 未识别可延长的桥墩，请确认重复截面和裁切保护");
 		for (Foot group : groups) {
 			int low = Integer.MAX_VALUE;
@@ -96,6 +96,20 @@ final class Bridge {
 			// to the lowest one and leave protrusions for manual clearance.
 			group.extra = Math.max(0, anchor.getY() - low - 1);
 			BlockPos base = anchor.down(group.extra);
+			if (group.extra > 0 && !piece.t.locks().isEmpty()) {
+				for (var entry : feet.entrySet()) {
+					if (entry.getValue() != group) continue;
+					BlockPos col = entry.getKey();
+					boolean blocked = piece.t.locks().stream().anyMatch(zone -> zone.min().getY() <= shaftY &&
+							zone.max().getY() >= footY && zone.contains(col.withY(zone.min().getY())));
+					if (blocked) {
+						out.error(base, name + " · 延长桥墩会移动禁切区或复制受保护截面，请调整锁区或桥型");
+						group.extra = 0;
+						break;
+					}
+				}
+				if (group.extra == 0) continue;
+			}
 			if (low != high) out.warn(base, "墩脚按最低点找平，请按投影手动清理突起并复核全部支撑");
 			for (BlockPos p : group.base) {
 				BlockPos contact = origin.add(p.rotate(rotation)).withY(base.getY() - 1);

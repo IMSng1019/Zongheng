@@ -9,6 +9,7 @@ import net.minecraft.util.BlockRotation;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import zongheng.modid.template.Kind;
+import zongheng.modid.template.Material;
 import zongheng.modid.template.Port;
 import zongheng.modid.template.Template;
 
@@ -22,29 +23,51 @@ final class Piece {
 	final Map<BlockPos, BlockState> blocks;
 	final boolean derived;
 	final int width;
+	final int materials;
+	private String invalid = "";
+	private String origin = "";
 	private String checked;
 
 	Piece(Template t, int width) {
+		this(t, width, null);
+	}
+
+	Piece(Template t, int width, Piece straight) {
 		this.t = t;
 		this.width = width;
 		Map<BlockPos, BlockState> data = t.blocks();
 		List<Port> ends = t.ports();
-		if (ends.isEmpty() && width == 0 && t.kind() == Kind.CORNER && t.sizeX() == 9 && t.sizeY() == 1
-				&& t.sizeZ() == 9 && !t.machine() && !t.protectedCut()) {
-			data = traceRoadbed(data);
-			if (!data.isEmpty()) ends = List.of(new Port(new BlockPos(2, 1, 8), Direction.SOUTH),
-					new Port(new BlockPos(8, 1, 2), Direction.EAST));
+		if (ends.isEmpty() && width == 0 && t.kind() == Kind.CORNER && !t.machine() && !t.protectedCut() && straight != null) {
+			List<Port> calculated = new ArrayList<>();
+			data = traceRoadbed(data, straight, calculated);
+			if (!data.isEmpty()) {
+				ends = calculated;
+				origin = " · 补轨取自 " + straight.t.name();
+			} else invalid = "未找到两条独立连续轨基，请补轨或校正接口";
 		}
-		if (ends.isEmpty() && width > 0 && t.width() == -1 && t.kind() == Kind.STATION && t.sizeX() == 12
-				&& t.sizeZ() == 25 && t.sizeY() == 13) {
-			// The platform stops at x=11. Start the navigable ice at x=12.
+		if (ends.isEmpty() && width > 0 && t.width() == -1 && t.kind() == Kind.STATION && t.bundledIceStation()
+				&& straight != null && straight.cuttable() && straight.t.locks().isEmpty()) {
 			data = new LinkedHashMap<>(data);
-			for (int z = 0; z < 25; z++) {
-				for (int x = 12; x < 12 + width; x++) data.put(new BlockPos(x, 0, z), Blocks.BLUE_ICE.getDefaultState());
-				data.put(new BlockPos(12 + width, 1, z), Blocks.SMOOTH_STONE.getDefaultState());
+			try {
+				Profile road = new Profile(straight);
+				Direction south = t.originalRotation().rotate(Direction.SOUTH);
+				BlockRotation rotate = turn(road.exit.outward(), south);
+				for (int z = 0; z < 25; z++) {
+					int i = z % road.length;
+					BlockPos center = t.fromOriginal(new BlockPos(12 + width / 2, 0, z));
+					for (var pair : road.slices.get(i)) {
+						BlockPos delta = pair.getKey().subtract(road.axis[i]).rotate(rotate);
+						// Keep the platform side open. Retain the far guard and its supports.
+						if (Profile.projection(delta, BlockPos.ORIGIN, south.rotateYClockwise()) > width / 2) continue;
+						data.put(center.add(delta), StateRotation.rotate(pair.getValue(),rotate));
+					}
+				}
+				ends = List.of(new Port(t.fromOriginal(new BlockPos(12 + width / 2, 0, 0)),south.getOpposite()),
+						new Port(t.fromOriginal(new BlockPos(12 + width / 2, 0, 24)),south));
+				origin = " · 站道取自 " + straight.t.name() + " 截面1–" + road.length;
+			} catch (IllegalArgumentException bad) {
+				invalid = "本站无法使用所选直道：" + bad.getMessage();
 			}
-			ends = List.of(new Port(new BlockPos(12 + width / 2, 0, 0), Direction.NORTH),
-					new Port(new BlockPos(12 + width / 2, 0, 24), Direction.SOUTH));
 		}
 		if (width > 0 && !t.machine() && !t.protectedCut() && !ends.isEmpty()) {
 			// Some two-lane variants obstruct the central ice strip. Raise the
@@ -54,6 +77,10 @@ final class Piece {
 				BlockPos p = entry.getKey();
 				if (ice(data.get(p.down())) && divider(p.down(), ends)) {
 					for (int k = 0; k <= 2; k++) {
+						if (locked(p.up(k)) || locked(p.up(k + 3)) || data.containsKey(p.up(k + 3))) {
+							invalid = "抬高冰道隔断会破坏禁切区或覆盖建筑，请校正模板";
+							break;
+						}
 						BlockState state = raised.remove(p.up(k));
 						if (state != null) raised.put(p.up(3 + k), state);
 					}
@@ -64,6 +91,24 @@ final class Piece {
 		derived = data != t.blocks();
 		blocks = data;
 		ports = ends;
+		int count = 0;
+		for (BlockState s : data.values()) {
+			count += Material.count(s);
+			for (int extra : Material.extra(s).values()) count += extra;
+		}
+		materials = count;
+	}
+
+	boolean locked(BlockPos p) {
+		return t.locks().stream().anyMatch(z -> z.contains(p));
+	}
+
+	String problem() {
+		return invalid.isEmpty() ? t.problem() : invalid;
+	}
+
+	String source(BlockRotation rotation, BlockPos at) {
+		return t.name() + " · 旋转" + (90 * rotation.ordinal()) + "° · " + at.toShortString() + origin;
 	}
 
 	static boolean ice(BlockState s) {
@@ -94,18 +139,35 @@ final class Piece {
 		return true;
 	}
 
-	/** The large corner is a pair of disjoint unbranched paths of oak logs. */
-	private static Map<BlockPos, BlockState> traceRoadbed(Map<BlockPos, BlockState> bed) {
+	/** Recover two disjoint paths without relying on the file's orientation or dimensions. */
+	private Map<BlockPos, BlockState> traceRoadbed(Map<BlockPos, BlockState> bed, Piece straight, List<Port> ends) {
 		Map<BlockPos, BlockState> data = new LinkedHashMap<>(bed);
 		Set<BlockPos> logs = new HashSet<>();
 		bed.forEach((pos, state) -> {
-			if (state.isOf(Blocks.OAK_LOG)) logs.add(pos);
+			if (Material.supportsRail(state) && !bed.containsKey(pos.up())) logs.add(pos);
 		});
-		if (logs.size() != 26) return Map.of();
-		for (int lane : new int[]{1, 3}) {
-			BlockPos p = new BlockPos(lane, 0, 8);
-			Direction from = Direction.SOUTH;
+		Map<Direction,List<BlockPos>> groups = new EnumMap<>(Direction.class);
+		for (BlockPos p : logs) {
+			var neighbours = SIDES.stream().filter(d -> logs.contains(p.offset(d))).toList();
+			if (neighbours.size() == 2) continue;
+			if (neighbours.size() != 1) return Map.of();
+			groups.computeIfAbsent(neighbours.get(0).getOpposite(), k -> new ArrayList<>()).add(p);
+		}
+		if (groups.size() != 2) return Map.of();
+		for (var group : groups.entrySet()) {
+			if (group.getValue().size() != 2) return Map.of();
+			BlockPos a = group.getValue().get(0), b = group.getValue().get(1);
+			if (a.getManhattanDistance(b) != 2 || a.getY() != b.getY()) return Map.of();
+			ends.add(new Port(new BlockPos(Math.floorDiv(a.getX()+b.getX(),2),a.getY()+1,
+					Math.floorDiv(a.getZ()+b.getZ(),2)),group.getKey()));
+		}
+		if (ends.get(0).outward().getAxis() == ends.get(1).outward().getAxis()) return Map.of();
+		boolean powered = straight.blocks.values().stream().anyMatch(s -> s.isOf(Blocks.POWERED_RAIL));
+		for (var start : groups.get(ends.get(0).outward())) {
+			BlockPos p = start;
+			Direction from = ends.get(0).outward();
 			while (logs.remove(p)) {
+				if (locked(p) || locked(p.up())) return Map.of();
 				Direction to = null;
 				for (Direction d : SIDES) {
 					if (!logs.contains(p.offset(d))) continue;
@@ -113,13 +175,15 @@ final class Piece {
 					to = d;
 				}
 				if (to == null) {
-					if (!p.equals(new BlockPos(8, 0, lane))) return Map.of();
-					to = Direction.EAST;
+					to = ends.get(1).outward();
+					if (!groups.get(to).contains(p)) return Map.of();
 				}
-				BlockState rail = from.getOpposite() == to
+				boolean flat = from.getOpposite() == to;
+				RailShape line = to.getAxis() == Direction.Axis.X ? RailShape.EAST_WEST : RailShape.NORTH_SOUTH;
+				BlockState rail = flat && powered
 						? Blocks.POWERED_RAIL.getDefaultState().with(Properties.POWERED, true)
-							.with(Properties.STRAIGHT_RAIL_SHAPE, to.getAxis() == Direction.Axis.X ? RailShape.EAST_WEST : RailShape.NORTH_SOUTH)
-						: Blocks.RAIL.getDefaultState().with(Properties.RAIL_SHAPE, bend(from, to));
+							.with(Properties.STRAIGHT_RAIL_SHAPE, line)
+						: Blocks.RAIL.getDefaultState().with(Properties.RAIL_SHAPE, flat ? line : bend(from, to));
 				data.put(p.up(), rail);
 				p = p.offset(to);
 				from = to.getOpposite();

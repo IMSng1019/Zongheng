@@ -18,6 +18,11 @@ final class Analysis {
 	final List<String> notes = new ArrayList<>();
 	final List<Template.Zone> locks = new ArrayList<>();
 	final List<BlockPos> manualStops = new ArrayList<>();
+	final Set<Direction> ambiguous = EnumSet.noneOf(Direction.class);
+	final Set<Direction> corrected = EnumSet.noneOf(Direction.class);
+	boolean customKind, customPeriod;
+	final Template.Identity identity;
+	int grade;
 	final boolean machine;
 	Kind kind;
 	String name;
@@ -30,16 +35,21 @@ final class Analysis {
 		this.region = region;
 		name = region.name();
 		blocks = region.blocks();
+		identity = Fingerprints.match(blocks);
 		machine = blocks.values().stream().anyMatch(Material::machine);
 		if (blocks.values().stream().anyMatch(Analysis::rail)) findRailPorts();
 		else if (blocks.values().stream().anyMatch(Analysis::ice)) findIcePorts();
-		else if (name.contains("冰") && name.contains("站")) width = -1;
+		else if (identity.name().equals("冰道车站") || name.contains("冰") && name.contains("站")) width = -1;
 		kind = classify();
 		repeat = period();
 		if (region.skipped() != 0) notes.add("已排除环境方块 " + region.skipped() + " 格");
 	}
 
 	Template build() {
+		return build("");
+	}
+
+	Template build(String sourceHash) {
 		Material.validatePairs(blocks);
 		for (var port : ports) BlueprintReader.require(valid(port), name + " · 无效接口 " + port.center().toShortString());
 		if (ports.isEmpty() && kind == Kind.CORNER) notes.add("缺少轨道，须沿轨基补轨并试车");
@@ -56,7 +66,8 @@ final class Analysis {
 		boolean verified = lift && problem.isEmpty() && width > 0 && (kind == Kind.SLOPE || kind == Kind.SLOPE_TUNNEL);
 		if (verified) notes.add("作者已确认试航，升降段整件保留");
 		return new Template(name, kind, width, size.getX(), size.getY(), size.getZ(), blocks,
-				ports, machine, locked || machine || verified, repeat, notes, locks, check.stops, problem, verified);
+				ports, machine, locked || machine || verified, repeat, notes, locks, check.stops, problem, verified,
+				identity, grade, sourceHash);
 	}
 
 	boolean valid(Port port) {
@@ -76,7 +87,7 @@ final class Analysis {
 		return s != null && s.getBlock() instanceof AbstractRailBlock;
 	}
 
-	private static boolean aligns(BlockState s, Direction d) {
+	static boolean aligns(BlockState s, Direction d) {
 		if (!rail(s)) return false;
 		RailShape shape = s.get(((AbstractRailBlock) s.getBlock()).getShapeProperty());
 		return switch (shape) {
@@ -98,7 +109,10 @@ final class Analysis {
 				if (!aligns(entry.getValue(), d)) continue;
 				Port candidate = new Port(p.offset(d.rotateYClockwise()), d);
 				if (!valid(candidate) || continues(p, d) || continues(candidate.outgoing(), d)) continue;
-				if (best == null || score(candidate) > score(best)) best = candidate;
+				if (best == null || score(candidate) > score(best)) {
+					ambiguous.remove(d);
+					best = candidate;
+				} else if (score(candidate) == score(best)) ambiguous.add(d);
 			}
 			if (best != null) ports.add(best);
 		}
@@ -142,6 +156,7 @@ final class Analysis {
 	}
 
 	private Kind classify() {
+		String name = identity.name().isEmpty() ? this.name : identity.name();
 		if (ports.isEmpty() && name.contains("直角弯")) return Kind.CORNER;
 		if (ports.size() == 4) return Kind.JUNCTION;
 		if (ports.size() == 3) return Kind.TEE;

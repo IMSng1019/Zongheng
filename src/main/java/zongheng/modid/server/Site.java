@@ -9,6 +9,8 @@ import net.minecraft.util.math.*;
 import net.minecraft.world.Heightmap;
 import zongheng.modid.Model.*;
 import zongheng.modid.plan.Terrain;
+import zongheng.modid.plan.TrackSafety;
+import net.minecraft.state.property.Properties;
 import zongheng.modid.template.Material;
 
 import java.util.*;
@@ -265,6 +267,33 @@ final class Site implements Terrain {
 			KIT.forEach((item,n)->p.need.merge(item,n,Integer::sum));
 	}
 
+	// Do not trust POWERED saved in a projection or forced into the world. Follow
+	// the two possible directions on this rail, including slope transitions.
+	private boolean supplied(BlockPos p,BlockState actual) {
+		if (!actual.get(Properties.POWERED)) return false;
+		if (world.isReceivingRedstonePower(p)) return true;
+		for (Direction d:Direction.Type.HORIZONTAL) {
+			if (!TrackSafety.onAxis(actual,d)) continue;
+			BlockPos at=p;
+			BlockState state=actual;
+			for (int step=0;step<8;step++) {
+				BlockPos next=at.offset(d);
+				if (TrackSafety.uphill(state)==d) next=next.up();
+				if (!loaded(world,next)) break;
+				state=world.getBlockState(next);
+				if (!TrackSafety.onAxis(state,d) || TrackSafety.uphill(state)==d.getOpposite()) {
+					next=next.down();
+					state=world.getBlockState(next);
+					if (!TrackSafety.onAxis(state,d) || TrackSafety.uphill(state)!=d.getOpposite()) break;
+				}
+				if (!state.get(Properties.POWERED)) break;
+				if (world.isReceivingRedstonePower(next)) return true;
+				at=next;
+			}
+		}
+		return false;
+	}
+
 	boolean check(int budget) {
 		List<Cell> cells=p.plan.cells();
 		int total=cells.size()+p.plan.supports().size();
@@ -287,6 +316,19 @@ final class Site implements Terrain {
 				continue;
 			}
 			BlockState old=world.getBlockState(pos);
+			if (cell!=null && index<p.cursor && cell.state().getBlock() instanceof AbstractRailBlock) {
+				Direction high=TrackSafety.uphill(cell.state());
+				if (!cell.state().canPlaceAt(world,pos) || high!=null && !Block.hasTopRim(world,pos.offset(high))) {
+					unsafe=true;
+					p.blocked.add(key);
+					problem(pos,"轨基已失去支撑，修复前不能通车");
+				} else if (p.stage==Stage.LOADED && old.isOf(Blocks.POWERED_RAIL)
+						&& !p.plan.controlledRails().contains(key) && !supplied(pos,old)) {
+					unsafe=true;
+					p.blocked.add(key);
+					problem(pos,"牵引段动力铁轨未通电，请检查电源和轨道接缝");
+				}
+			}
 			if (cell!=null && cell.pier() && old.isOf(Blocks.WATER)) p.underwater.add(key);
 			if (cell==null) {
 				if (!old.isSolidBlock(world,pos)) {

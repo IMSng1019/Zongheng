@@ -19,29 +19,34 @@ final class Junction {
 	private Junction() {}
 
 	static boolean looksStandard(Analysis a) {
-		var size = a.region.size();
-		if (size.getX() != 25 || size.getY() != 7 || size.getZ() != 25) return false;
+		if (a.identity.name().equals("红石路口（默认直行）")) return true;
+		if (a.blocks.size() < 1200 || a.ports.isEmpty()) return false;
+		Port anchor = a.ports.get(0);
+		BlockPos shift = center(anchor).subtract(PIVOT.up(6));
 		// A damaged copy must not silently lose its filter kit and pricing.
 		for (var original : Reference.MACHINES) {
 			int common = 0;
 			for (var cell : original.entrySet()) {
-				if (a.blocks.get(cell.getKey()) == cell.getValue() && ++common >= 1200) return true;
+				if (a.blocks.get(cell.getKey().add(shift)) == cell.getValue() && ++common >= 1200) return true;
 			}
 		}
 		return false;
 	}
 
-	static boolean matches(Map<BlockPos, BlockState> blocks) {
-		return Reference.MACHINES.contains(blocks);
+	private static BlockPos center(Port port) {
+		return port.center().offset(port.outward(), -12);
+	}
+
+	static boolean matches(Template.Identity identity, List<Port> ports) {
+		if (!identity.name().equals("红石路口（默认直行）") || ports.size() != 4) return false;
+		BlockPos pivot = PIVOT.up(6).rotate(identity.rotation()).add(identity.offset());
+		return ports.stream().allMatch(port -> center(port).equals(pivot));
 	}
 
 	static Map<BlockPos, String> filters(Template template) {
-		if (template.sizeX() != 25 || template.sizeY() != 7 || template.sizeZ() != 25 ||
-				template.ports().size() != 4 || template.blocks().size() != 1532) return Map.of();
-		if (!matches(template.blocks())) return Map.of();
+		if (!matches(template.identity(),template.ports())) return Map.of();
 		Map<BlockPos, String> result = new LinkedHashMap<>();
 		for (Port port : template.ports()) {
-			if (port.center().getY() != 6 || !port.center().offset(port.outward(), -12).equals(PIVOT.up(6))) return Map.of();
 			for (int i = 0; i < LABELS.size(); i++) {
 				BlockPos rail = port.incoming().offset(port.outward(), -i);
 				if (!(template.blocks().get(rail).getBlock() instanceof AbstractRailBlock) ||

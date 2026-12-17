@@ -1,0 +1,80 @@
+纵横 1.2.0 · JDK 25 / Java 17 · Minecraft 1.20.4
+test build --offline
+zongheng.modid.plan.PlannerInspectionTest tests=9 failures=0 errors=0 skipped=0
+zongheng.modid.plan.RoutePlannerTest tests=27 failures=0 errors=0 skipped=0
+zongheng.modid.server.RoadGeometryTest tests=3 failures=0 errors=0 skipped=0
+zongheng.modid.server.WorksTest tests=6 failures=0 errors=0 skipped=0
+zongheng.modid.template.TemplateInspectionTest tests=9 failures=0 errors=0 skipped=0
+zongheng.modid.template.TemplateReviewTest tests=8 failures=0 errors=0 skipped=0
+zongheng.modid.template.TemplatesTest tests=4 failures=0 errors=0 skipped=0
+
+build/v12-game.log
+survivalgametests.interruptedbatchandclaims 0.029s
+survivalgametests.privacyconflictsandpendingrefund 0.054s
+survivalgametests.refusefloatingorunpoweredtrack 0.024s
+survivalgametests.approvalandrefund 0.391s
+atpgametests.reconnectandrepair 0.005s
+atpgametests.draftkeepsoperatingline 0.072s
+icegametests.sailbothwidthsthroughtunnelandbend 1.426s
+railgametests.rebuildthroughhillandstation 1.391s
+junctiongametests.checkeveryentranceanddestination 2.237s
+[01:23:02] [Server thread/INFO] (zongheng) 跨海铁路与车站完工，共 3824 格，重载续建自 576，共交料 12 批
+[01:23:05] [Server thread/INFO] (Minecraft) All 9 required tests passed :)
+[01:23:05] [Server thread/INFO] (Minecraft) Stopping server
+
+build/v12-game-atp.log
+survivalgametests.interruptedbatchandclaims 0.034s
+survivalgametests.privacyconflictsandpendingrefund 0.053s
+survivalgametests.refusefloatingorunpoweredtrack 0.012s
+atpgametests.draftkeepsoperatingline 0.147s
+atpgametests.reconnectandrepair 0.064s
+survivalgametests.approvalandrefund 0.694s
+icegametests.sailbothwidthsthroughtunnelandbend 2.463s
+railgametests.rebuildthroughhillandstation 2.672s
+junctiongametests.checkeveryentranceanddestination 5.836s
+[01:23:23] [Server thread/INFO] (zongheng) 跨海铁路与车站完工，共 3824 格，重载续建自 576，共交料 12 批
+[01:23:29] [Server thread/INFO] (Minecraft) All 9 required tests passed :)
+[01:23:29] [Server thread/INFO] (Minecraft) Stopping server
+
+build/v12-server-standalone.log
+[01:20:10] [Server thread/INFO] (Minecraft) Done (9.699s)! For help, type "help"
+[01:20:13] [Server thread/INFO] (zongheng) 专服启动检查 · 样板 31 · ATP false
+[01:20:13] [Server thread/INFO] (Minecraft) Stopping server
+
+build/v12-server-atp.log
+[01:19:42] [Server thread/INFO] (Minecraft) Done (8.540s)! For help, type "help"
+[01:19:45] [Server thread/INFO] (zongheng) 专服启动检查 · 样板 31 · ATP true
+[01:19:45] [Server thread/INFO] (Minecraft) Stopping server
+
+build/v12-client-final.log
+[01:20:43] [Render thread/INFO] (zongheng) 纵横客户端测试 · 创建独立世界 Zongheng-check-baf8800e-822e-433b-b39d-20aada47dcdc
+[01:20:49] [Render thread/INFO] (zongheng) 纵横客户端测试 · 已收到服务端预览 596 格
+[01:20:50] [Render thread/INFO] (zongheng) 纵横客户端测试 · 完成预览与视图切换
+[01:20:52] [Render thread/INFO] (zongheng) 纵横客户端测试 · 四方向坡道选点正确，6801 格聚合到 289 格，唯一冲突仍可见
+[01:20:53] [Render thread/INFO] (zongheng) 纵横客户端测试 · 调高保留模型、纵断面、两种版本对照复核及撤销通过
+[01:20:54] [Render thread/INFO] (zongheng) 工坊测试 · 左拖旋转未误选，随后射线单击选中 1, 1, 6
+[01:20:54] [Render thread/INFO] (zongheng) 工坊测试 · 真实规划器转角试拼通过，共 513 格
+[01:20:56] [Render thread/INFO] (zongheng) 纵横客户端测试 · 草稿交料与缺料开工均被拒绝
+[01:20:58] [Render thread/INFO] (zongheng) 纵横客户端测试 · 分批交料完成，障碍触发暂停 19, -58, 20
+[01:21:02] [Render thread/INFO] (zongheng) 纵横客户端测试 · 续建后复核通过，工程共 596 格，实体方块 368，实交 {minecraft:lever=60, minecraft:oak_log=112, minecraft:oak_wood=2, minecraft:powered_rail=112, minecraft:rail=2, minecraft:smooth_stone_slab=80}
+[01:21:09] [Render thread/INFO] (zongheng) 纵横客户端测试 · 两辆箱子矿车均已靠右抵达对应转角出口
+[01:21:10] [Render thread/INFO] (zongheng) 纵横客户端测试 · 通车后 ATP 状态 未安装兼容 ATP，独立运行
+[01:21:10] [Server thread/INFO] (Minecraft) Stopping server
+
+build/v12-client-atp.log
+[01:21:37] [Render thread/INFO] (zongheng) 纵横客户端测试 · 创建独立世界 Zongheng-check-f0f4da1c-d185-4693-938d-26c8656610fd
+[01:21:43] [Render thread/INFO] (zongheng) 纵横客户端测试 · 已收到服务端预览 596 格
+[01:21:44] [Render thread/INFO] (zongheng) 纵横客户端测试 · 完成预览与视图切换
+[01:21:46] [Render thread/INFO] (zongheng) 纵横客户端测试 · 四方向坡道选点正确，6801 格聚合到 289 格，唯一冲突仍可见
+[01:21:47] [Render thread/INFO] (zongheng) 纵横客户端测试 · 调高保留模型、纵断面、两种版本对照复核及撤销通过
+[01:21:48] [Render thread/INFO] (zongheng) 工坊测试 · 左拖旋转未误选，随后射线单击选中 1, 1, 6
+[01:21:48] [Render thread/INFO] (zongheng) 工坊测试 · 真实规划器转角试拼通过，共 513 格
+[01:21:50] [Render thread/INFO] (zongheng) 纵横客户端测试 · 草稿交料与缺料开工均被拒绝
+[01:21:52] [Render thread/INFO] (zongheng) 纵横客户端测试 · 分批交料完成，障碍触发暂停 11, -58, 2
+[01:21:56] [Render thread/INFO] (zongheng) 纵横客户端测试 · 续建后复核通过，工程共 596 格，实体方块 368，实交 {minecraft:lever=60, minecraft:oak_log=112, minecraft:oak_wood=2, minecraft:powered_rail=112, minecraft:rail=2, minecraft:smooth_stone_slab=80}
+[01:22:03] [Render thread/INFO] (zongheng) 纵横客户端测试 · 两辆箱子矿车均已靠右抵达对应转角出口
+[01:22:04] [Render thread/INFO] (zongheng) 纵横客户端测试 · 通车后 ATP 状态 已同步 2 段 / 0 站 · v25
+[01:22:09] [Render thread/INFO] (zongheng) 纵横客户端测试 · 断轨后 ATP 状态 待修复 1 格 -21, -58, -17 · 已同步 3 段 / 0 站 · v27
+[01:22:15] [Render thread/INFO] (zongheng) 纵横客户端测试 · 恢复后 ATP 状态 已同步 2 段 / 0 站 · v30
+[01:22:20] [Render thread/INFO] (zongheng) 纵横客户端测试 · 停用后 ATP 状态 已撤回 · v32
+[01:22:21] [Server thread/INFO] (Minecraft) Stopping server

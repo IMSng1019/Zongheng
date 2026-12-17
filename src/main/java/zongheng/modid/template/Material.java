@@ -8,6 +8,8 @@ import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.world.EmptyBlockView;
 
 import java.util.Map;
 import java.util.Set;
@@ -26,6 +28,11 @@ public final class Material {
 			Blocks.SCULK_SHRIEKER, Blocks.BUBBLE_COLUMN, Blocks.LAVA);
 
 	private Material() {}
+
+	/** Same upper rim condition as AbstractRailBlock.canPlaceAt in 1.20.4. */
+	public static boolean supportsRail(BlockState state) {
+		return state != null && state.isSideSolid(EmptyBlockView.INSTANCE, BlockPos.ORIGIN, Direction.UP, SideShapeType.RIGID);
+	}
 
 	public static Item item(BlockState state) {
 		if (state.isOf(Blocks.REDSTONE_WIRE)) return Items.REDSTONE;

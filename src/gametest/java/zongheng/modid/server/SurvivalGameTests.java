@@ -18,6 +18,38 @@ import java.util.*;
 
 public class SurvivalGameTests implements FabricGameTest {
 	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=100)
+	public void refuseFloatingOrUnpoweredTrack(TestContext test) {
+		var w=test.getWorld();
+		var at=test.getAbsolutePos(new BlockPos(1,1,1)).withY(220);
+		var actor=player(w,"TrackCheck",true,at);
+		var p=new Project();
+		p.draft=new Draft("供电复核","default",0,List.of(new Point(at,false,true,""),
+			new Point(at.south(7),false,true,"")),Map.of(),Map.of());
+		p.dimension=w.getRegistryKey().getValue().toString();
+		p.owner=actor.getUuid();
+		p.stage=Stage.LOADED;
+		p.version=1;
+		var rail=Blocks.POWERED_RAIL.getDefaultState().with(net.minecraft.state.property.Properties.POWERED,true);
+		p.plan=new Plan(List.of(new Cell(at,rail,"直道",false,false)),List.of(),List.of(),List.of(),List.of());
+		p.surveyed.add(new ChunkPos(at).toLong());
+		p.cursor=1;
+		for (var base:List.of(Blocks.STONE_SLAB,Blocks.STONE,Blocks.REDSTONE_BLOCK)) {
+			w.setBlockState(at.down(),base.getDefaultState(),2);
+			w.setBlockState(at,rail,2|net.minecraft.block.Block.FORCE_STATE);
+			var site=new Site(actor,p,new Config(),List.of());
+			site.begin();
+			test.assertTrue(site.check(16),"测试区块未加载");
+			if (base==Blocks.REDSTONE_BLOCK) test.assertTrue(!site.unsafe && p.blocked.isEmpty(),"正常轨道错误拒绝");
+			else {
+				String reason=base==Blocks.STONE_SLAB?"支撑":"未通电";
+				test.assertTrue(site.unsafe && p.blocked.contains(at.asLong()) && p.problems.stream().anyMatch(i->i.reason().contains(reason)),
+					"未正确阻止 "+reason+" "+p.problems);
+			}
+		}
+		test.complete();
+	}
+
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=100)
 	public void interruptedBatchAndClaims(TestContext test) throws Exception {
 		var world=test.getWorld();
 		var a=test.getAbsolutePos(new BlockPos(1,1,1)).withY(206);

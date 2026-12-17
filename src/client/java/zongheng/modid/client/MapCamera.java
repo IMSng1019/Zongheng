@@ -5,6 +5,7 @@ import net.minecraft.client.render.RenderLayer;
 import net.minecraft.client.render.VertexConsumer;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 import org.joml.Matrix4f;
 
 import java.util.Collection;
@@ -13,7 +14,7 @@ final class MapCamera {
 	double x, y, z, zoom = 3;
 	boolean orbit;
 	private double yaw = .68, pitch = .6;
-	private double ca, sa, cb, sb;
+	private double ca=1, sa, cb, sb=1;
 	private int cx, cy, w, h;
 
 	// Immutable key for visibility and depth sorting. Panning or changing layer invalidates the cache.
@@ -22,6 +23,10 @@ final class MapCamera {
 
 	View view(int clip, boolean clearance) {
 		return new View(x,y,z,zoom,sa,ca,sb,w,h,clip,clearance);
+	}
+
+	View view(int clip) {
+		return view(clip,false);
 	}
 
 	void layout(int width, int height) {
@@ -96,6 +101,22 @@ final class MapCamera {
 
 	double depth(BlockPos p) {
 		return cb * ((p.getX() - x) * sa + (p.getZ() - z) * ca) + sb * (p.getY() - y);
+	}
+
+	double pixelsPerHeight() {
+		return cb<.18 ? 4 : Math.max(.25,zoom*cb);
+	}
+
+	// Invert the orthonormal camera basis. BlockPos centers correspond to p + 0.5 in block shapes.
+	Vec3d ray(double mx,double my,double depth) {
+		double u=(mx-cx)/zoom, v=(my-cy)/zoom;
+		return new Vec3d(x+.5+ca*u+sa*(sb*v+cb*depth),y+.5-cb*v+sb*depth,z+.5-sa*u+ca*(sb*v+cb*depth));
+	}
+
+	boolean section(BlockPos p,double mx,double my,double rx,double ry) {
+		double margin=10*zoom;
+		return Math.abs(sx(p.getX()+7.5,p.getZ()+7.5)-mx)<=rx+margin*(Math.abs(ca)+Math.abs(sa))
+			&& Math.abs(sy(p.getX()+7.5,p.getY()+7.5,p.getZ()+7.5)-my)<=ry+margin*(cb+sb*(Math.abs(sa)+Math.abs(ca)));
 	}
 
 	BlockPos ground(double mouseX, double mouseY, int layer) {

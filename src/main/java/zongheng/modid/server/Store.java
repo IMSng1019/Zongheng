@@ -42,8 +42,8 @@ final class Store {
 				if (p.before!=null) {
 					int v=p.beforeVersion>0?p.beforeVersion:p.version-1;
 					String name=p.id+"-"+v+".plan";
-					if (p.operating!=null && v==p.operating.version) p.beforeCells=p.operating.plan.cells();
-					else if (Files.isRegularFile(dir.resolve(name))) p.beforeCells=read(name,Plan.class).cells();
+					if (p.operating!=null && v==p.operating.version) p.previousPlan(v,p.operating.plan);
+					else if (Files.isRegularFile(dir.resolve(name))) p.previousPlan(v,read(name,Plan.class));
 				}
 			}
 		} catch (IOException e) { throw new UncheckedIOException(e); }

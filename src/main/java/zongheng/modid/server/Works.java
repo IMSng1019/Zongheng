@@ -174,7 +174,7 @@ public final class Works implements AutoCloseable {
 			var summaries=projects.values().stream().map(v->v.canSee(user,op)?v:v.operating).filter(Objects::nonNull).map(v->v.info(user)).toList();
 			Reply response=new Reply(action,message,op,summaries,library.visible(user,op),
 				result==null?null:result.view(user),store.data.refunds.getOrDefault(user,Map.of()),
-				upload==null?Map.of():upload.files(),upload==null?List.of():upload.edits());
+				upload==null?Map.of():upload.files(),upload==null?List.of():upload.edits(),r.sequence());
 			Wire.send(response,buf->ServerPlayNetworking.send(actor,Wire.ID,buf));
 		}
 
@@ -223,7 +223,14 @@ public final class Works implements AutoCloseable {
 			String message="工程已更新";
 			switch (action) {
 				case PREVIEW,SAVE,SUBMIT,AMEND -> {
-					if (action==Action.AMEND) { admin(); old.require(REVIEW); }
+					if (action==Action.AMEND) {
+						admin();
+						old.require(REVIEW);
+						if (old.draft.equals(r.draft())) {
+							schedule();
+							return;
+						}
+					}
 					else if (old!=null && !(op && action==Action.PREVIEW)) {
 						owner();
 						old.require(DRAFT,RETURNED,READY,WAITING,PAUSED,LOADED,OPEN,RETIRED);
@@ -328,8 +335,7 @@ public final class Works implements AutoCloseable {
 				p.id=old.id;
 				p.version=old.version;
 				p.nextVersion=old.nextVersion;
-				p.beforeVersion=old.version;
-				p.beforeCells=old.plan.cells();
+				p.previousPlan(old.version,old.plan);
 				p.operating=old.stage==OPEN?old:old.operating;
 				if (!user.equals(old.owner) && !d.preset().equals(old.draft.preset()))
 					ensure(library.isPublic(d.preset()),"改线只能使用原审核版本或已公开的预设");
@@ -397,7 +403,8 @@ public final class Works implements AutoCloseable {
 					p.problems.isEmpty()?"存在冲突或待勘察区段":p.problems.get(0).reason());
 			}
 			String message="操作成功";
-			switch(action) {
+			Action effective=action==Action.AMEND && p==old ? Action.APPROVE : action;
+			switch(effective) {
 				case SAVE,SUBMIT,AMEND -> {
 					p.version=Math.max(p.version+1,p.nextVersion);
 					p.stage=action==Action.SAVE?DRAFT:action==Action.AMEND?WAITING:op?READY:REVIEW;
@@ -409,7 +416,7 @@ public final class Works implements AutoCloseable {
 				}
 				case APPROVE,ACCEPT -> {
 					p.stage=READY;
-					p.note=action==Action.APPROVE?r.text():"已接受改线";
+					p.note=effective==Action.APPROVE?r.text():"已接受改线";
 				}
 				case GIVE -> message="本次交料 "+new InventoryOps(actor,store).give(p,r.text())+" 件";
 				case START -> {

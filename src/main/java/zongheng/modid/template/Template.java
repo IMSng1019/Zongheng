@@ -1,6 +1,7 @@
 package zongheng.modid.template;
 
 import net.minecraft.block.BlockState;
+import net.minecraft.util.BlockRotation;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
@@ -16,7 +17,35 @@ import java.util.Map;
 public record Template(String name, Kind kind, int width, int sizeX, int sizeY, int sizeZ,
 		Map<BlockPos, BlockState> blocks, List<Port> ports, boolean machine,
 		boolean protectedCut, int repeat, List<String> notes, List<Zone> locks,
-		List<BlockPos> stops, String problem, boolean iceLift) {
+		List<BlockPos> stops, String problem, boolean iceLift, Identity identity, int grade, String sourceHash) {
+	public record Identity(String name, BlockRotation rotation, BlockPos offset) {
+		static final Identity UNKNOWN = new Identity("", BlockRotation.NONE, BlockPos.ORIGIN);
+	}
+
+	public Template(String name, Kind kind, int width, int sizeX, int sizeY, int sizeZ,
+			Map<BlockPos, BlockState> blocks, List<Port> ports, boolean machine,
+			boolean protectedCut, int repeat, List<String> notes, List<Zone> locks,
+			List<BlockPos> stops, String problem, boolean iceLift) {
+		this(name, kind, width, sizeX, sizeY, sizeZ, blocks, ports, machine, protectedCut, repeat, notes,
+				locks, stops, problem, iceLift, Fingerprints.match(blocks), 0, "");
+	}
+
+	public boolean quarterSlope() {
+		return identity.name().equals("k=0.25斜坡");
+	}
+
+	public boolean bundledIceStation() {
+		return identity.name().equals("冰道车站");
+	}
+
+	public BlockRotation originalRotation() {
+		return identity.rotation();
+	}
+
+	public BlockPos fromOriginal(BlockPos pos) {
+		return pos.rotate(identity.rotation()).add(identity.offset());
+	}
+
 	public record Zone(BlockPos min, BlockPos max) {
 		public Zone {
 			BlockPos a = min, b = max;

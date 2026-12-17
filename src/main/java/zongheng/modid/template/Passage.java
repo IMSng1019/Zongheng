@@ -17,6 +17,7 @@ final class Passage {
 	private final Map<BlockPos, BlockState> data;
 	private final List<Port> ports;
 	final List<BlockPos> stops = new ArrayList<>();
+	private BlockPos badSupport;
 
 	Passage(Analysis part) {
 		this.part = part;
@@ -25,9 +26,11 @@ final class Passage {
 	}
 
 	String inspect() {
-		if (Junction.looksStandard(part) && (part.kind != Kind.JUNCTION || ports.size() != 4 ||
-				ports.stream().anyMatch(port -> !port.center().offset(port.outward(), -12).equals(new BlockPos(12, 6, 12))) ||
-				!Junction.matches(data))) return "标准红石机器与原件不符，请恢复完整电路及接口";
+		if (Junction.looksStandard(part) && (part.kind != Kind.JUNCTION || !Junction.matches(part.identity, ports)))
+			return "标准红石机器与原件不符，请恢复完整电路及接口";
+		if (!part.ambiguous.isEmpty()) return "同一端有多组通路 " + part.ambiguous + "，请拆分或手动指定接口";
+		if (ports.isEmpty() && part.kind == Kind.CORNER && part.identity.name().equals("直角弯（大）")) return "";
+		if (ports.isEmpty() && part.kind == Kind.STATION && part.identity.name().equals("冰道车站")) return "";
 		if (ports.isEmpty() && part.kind == Kind.CORNER && part.width == 0 &&
 				part.region.size().equals(new BlockPos(9, 1, 9)) && data.values().stream().filter(s -> s.isOf(Blocks.OAK_LOG)).count() == 26)
 			return ""; // The planner traces the two oak roadbeds and rechecks the derived rails.
@@ -60,7 +63,10 @@ final class Passage {
 		for (int i = 0; i < 2; i++) {
 			BlockPos start = ports.get(i).incoming(), end = ports.get(1-i).outgoing();
 			Map<BlockPos, BlockPos> prev = walk(start, false);
-			if (!prev.containsKey(end)) return "双线内部断轨、坡度错误或净空不足 " + start.toShortString() + " → " + end.toShortString();
+			if (!prev.containsKey(end)) {
+				if (badSupport!=null) return "轨基顶面不能支撑轨道，请检查局部 " + badSupport.toShortString();
+				return "双线内部断轨、坡度错误或净空不足 " + start.toShortString() + " → " + end.toShortString();
+			}
 			List<BlockPos> path = new ArrayList<>();
 			for (BlockPos p = end; p != null; p = prev.get(p)) {
 				if (!used.add(p)) return "进出轨道共用了同一段轨道 " + p.toShortString();
@@ -81,6 +87,7 @@ final class Passage {
 	}
 
 	private Map<BlockPos, BlockPos> walk(BlockPos start, boolean junction) {
+		badSupport = null;
 		var previous = new HashMap<BlockPos, BlockPos>();
 		ArrayDeque<BlockPos> todo = new ArrayDeque<>();
 		if (passable(start)) {
@@ -107,8 +114,19 @@ final class Passage {
 	}
 
 	private boolean passable(BlockPos p) {
-		return rail(data.get(p)) && data.containsKey(p.down()) && !data.containsKey(p.up()) &&
-				!data.containsKey(p.up(2)) && (!shape(p).isAscending() || !data.containsKey(p.up(3)));
+		if (!rail(data.get(p)) || data.containsKey(p.up()) || data.containsKey(p.up(2))) return false;
+		if (!supported(p.down())) return false;
+		var shape = shape(p);
+		if (!shape.isAscending()) return true;
+		if (data.containsKey(p.up(3))) return false;
+		for (var dir : SIDES) if (exit(shape, dir, false) == 1) return supported(p.offset(dir));
+		return false;
+	}
+
+	private boolean supported(BlockPos p) {
+		if (Material.supportsRail(data.get(p))) return true;
+		badSupport = p;
+		return false;
 	}
 
 	private RailShape shape(BlockPos p) {

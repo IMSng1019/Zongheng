@@ -18,6 +18,7 @@ final class Layout {
 	final List<BlockPos> junctions = new ArrayList<>();
 	final Map<Long, List<BlockPos>> stationStops = new LinkedHashMap<>();
 	final List<Filter> filters = new ArrayList<>();
+	final Set<Long> controlledRails = new LinkedHashSet<>();
 	private final Set<Issue> warnings = new LinkedHashSet<>();
 	private final Set<Issue> problems = new LinkedHashSet<>();
 	private final Set<Long> unknown = new HashSet<>();
@@ -70,6 +71,6 @@ final class Layout {
 		List<Issue> issues = new ArrayList<>(problems);
 		issues.addAll(warnings);
 		return new Plan(List.copyOf(targets.values()), List.copyOf(issues), List.copyOf(filters),
-				List.copyOf(centers), List.copyOf(supports), List.copyOf(junctions), Map.of(), Map.copyOf(stationStops));
+				List.copyOf(centers), List.copyOf(supports), List.copyOf(junctions), Map.of(), Map.copyOf(stationStops),Set.copyOf(controlledRails));
 	}
 }

@@ -12,7 +12,7 @@ import java.util.*;
 final class Filler {
 	private final Profile profile;
 	private final Direction across;
-	private final int[] power, poweredRails, lamps, gaps;
+	private final int[] leftPower, rightPower, poweredRails, lamps, gaps;
 	private final Map<Integer, Integer> starts = new HashMap<>();
 	final int period;
 
@@ -22,19 +22,27 @@ final class Filler {
 		int selected = profile.piece.t.repeat();
 		period = selected > 0 && selected < n ? selected : n;
 		across = profile.exit.outward().rotateYClockwise();
-		power = new int[n + 1];
+		leftPower = new int[n + 1];
+		rightPower = new int[n + 1];
 		poweredRails = new int[n + 1];
 		lamps = new int[n + 1];
 		gaps = new int[n + 1];
+		Layout local = new Layout((x,z) -> Terrain.UNKNOWN, profile.piece.blocks.size());
+		if (profile.piece.width == 0) {
+			profile.piece.blocks.forEach((pos, state) -> local.put(pos, state, profile.piece.t.name(), false, false));
+		}
 		for (int i = 0; i < n; i++) {
-			power[i + 1] = power[i];
+			leftPower[i + 1] = leftPower[i];
+			rightPower[i + 1] = rightPower[i];
+			if (profile.piece.width == 0) {
+				if (TrackSafety.direct(local,profile.axis[i].offset(across))) leftPower[i + 1]++;
+				if (TrackSafety.direct(local,profile.axis[i].offset(across,-1))) rightPower[i + 1]++;
+			}
 			poweredRails[i + 1] = poweredRails[i];
 			lamps[i + 1] = lamps[i];
 			gaps[i + 1] = gaps[i];
 			for (var entry : profile.slices.get(i)) {
 				BlockState s = entry.getValue();
-				if (s.isOf(Blocks.REDSTONE_BLOCK) || s.isOf(Blocks.LEVER) && s.get(Properties.POWERED)
-						|| s.isOf(Blocks.REDSTONE_TORCH) || s.isOf(Blocks.REDSTONE_WALL_TORCH)) power[i + 1]++;
 				if (s.isOf(Blocks.POWERED_RAIL)) poweredRails[i + 1]++;
 				if (s.isOf(Blocks.LANTERN) || s.isOf(Blocks.SOUL_LANTERN)) {
 					lamps[i + 1]++;
@@ -56,14 +64,21 @@ final class Filler {
 		return starts.computeIfAbsent(size, this::find);
 	}
 
+	int missingSupplies(int i, int end) {
+		if (poweredRails[end] == poweredRails[i]) return 0;
+		return (leftPower[end] == leftPower[i] ? 1 : 0) + (rightPower[end] == rightPower[i] ? 1 : 0);
+	}
+
 	private int find(int size) {
 		int best = -1, highest = -1;
 		for (int i = 0; i + size <= profile.length; i++) {
 			int end = i + size;
 			if (gaps[end] != gaps[i] || !profile.permits(i, size)) continue;
-			if (poweredRails[end] > poweredRails[i] && power[end] == power[i]) continue;
 			if (size >= period && lamps[profile.length] > 0 && lamps[end] == lamps[i]) continue;
-			int rank = (i % period == 0 ? 2 : 0) + (lamps[end] > lamps[i] ? 1 : 0);
+			// A contiguous adjacent unit may power this one. Prefer a
+			// local source and verify actual propagation on the final plan.
+			int rank = (i % period == 0 ? 2 : 0) + (lamps[end] > lamps[i] ? 1 : 0)
+					+ 4 * (2 - missingSupplies(i,end));
 			if (rank > highest) {
 				best = i;
 				highest = rank;

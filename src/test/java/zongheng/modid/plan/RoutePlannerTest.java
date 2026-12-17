@@ -53,7 +53,7 @@ class RoutePlannerTest {
 					assertTrue(cells.get(new BlockPos(30 * i, 64, lane)).state().isOf(Blocks.POWERED_RAIL));
 					assertTrue(cells.get(new BlockPos(lane, 64, 30 * j)).state().isOf(Blocks.POWERED_RAIL));
 				}
-				assertTrue(cells.values().stream().anyMatch(c -> c.source().equals(variant) && c.state().isOf(Blocks.RAIL)));
+				assertTrue(cells.values().stream().anyMatch(c -> c.source().startsWith(variant + " · ") && c.state().isOf(Blocks.RAIL)));
 			}
 		}
 	}
@@ -69,7 +69,7 @@ class RoutePlannerTest {
 				assertTrue(c.state().getBlock() instanceof AbstractRailBlock);
 			}
 		}
-		Plan p = plan(PLAIN, draft(0, Map.of(), point(4, 0), high));
+		Plan p = plan(PLAIN, draft(0, Map.of("SLOPE","k=0.25斜坡"), point(4, 0), high));
 		assertTrue(p.issues().stream().anyMatch(e -> e.reason().contains("还差 4 格")));
 	}
 
@@ -100,7 +100,7 @@ class RoutePlannerTest {
 		var cells = valid(p);
 		assertEquals(38, cells.values().stream().filter(c -> c.state().isOf(Blocks.POWERED_RAIL)).count());
 		assertEquals(6, cells.values().stream().filter(c -> c.derived() && c.state().isOf(Blocks.POWERED_RAIL)).count());
-		assertTrue(cells.values().stream().allMatch(c -> c.source().equals("八格")));
+		assertTrue(cells.values().stream().allMatch(c -> c.source().startsWith("八格 · ")));
 	}
 
 	@Test void stationVariantsAreKeptWhole() {
@@ -108,7 +108,7 @@ class RoutePlannerTest {
 		for (String name : List.of("车站", "铁路车站（含完整红石结构）", "冰道车站")) {
 			Plan p = plan(PLAIN, draft(name.contains("冰") ? 7 : 0, Map.of("STATION", name), point(-30, 0), station, point(30, 0)));
 			var cells = valid(p);
-			assertTrue(cells.values().stream().anyMatch(c -> c.source().equals(name)));
+			assertTrue(cells.values().stream().anyMatch(c -> c.source().startsWith(name + " · ")));
 		}
 	}
 
@@ -132,7 +132,7 @@ class RoutePlannerTest {
 		var cells = valid(p);
 		long logs = defaults.stream().filter(t -> t.name().equals("直线 桥1")).findFirst().orElseThrow()
 				.blocks().values().stream().filter(s -> s.isOf(Blocks.OAK_LOG)).count();
-		assertEquals(132, cells.values().stream().filter(c -> c.source().equals("直线 桥1")
+		assertEquals(132, cells.values().stream().filter(c -> c.source().startsWith("直线 桥1 · ")
 				&& c.state().isOf(Blocks.OAK_LOG)).count() - 2 * logs);
 		for (int z = 0; z < 26; z++) assertTrue(cells.get(new BlockPos(1, 64, z)).state().isOf(Blocks.POWERED_RAIL));
 		assertTrue(p.supports().stream().anyMatch(s -> s.getY() == 40));
@@ -254,6 +254,33 @@ class RoutePlannerTest {
 		}
 	}
 
+	@Test void profileKeepsExitElevationThroughReservedBendsAndStations() {
+		for (int delta : new int[]{3,-3}) {
+			int startY = -58;
+			int exitY = startY + delta;
+			var start = new Point(new BlockPos(-29,startY,-7),false,true,"");
+			for (boolean station : List.of(false,true)) {
+				var finish = new Point(new BlockPos(11,exitY,station ? -7 : 9),station,true,"");
+				var route = plan((x,z) -> -63,draft(0,Map.of(),start,finish));
+				var built = valid(route);
+				List<BlockPos> line = route.centers();
+				assertEquals(station ? 41 : 57,line.size());
+				assertEquals(start.pos(),line.get(0));
+				assertEquals(finish.pos(),line.get(line.size()-1));
+				for (int i=1;i<line.size();i++) {
+					BlockPos prev = line.get(i-1), here = line.get(i);
+					int rise = (here.getY()-prev.getY())*Integer.signum(delta);
+					assertTrue(rise == 0 || rise == 1,prev + " → " + here);
+					if (i >= (station ? 29 : 38)) assertEquals(exitY,here.getY(),here.toShortString());
+					if (station) for (int side : new int[]{-1,1}) {
+						var c = built.get(here.south(side));
+						assertTrue(c != null && c.state().getBlock() instanceof AbstractRailBlock,here.toShortString());
+					}
+				}
+			}
+		}
+	}
+
 	@Test void noFootCanBalanceOnOneRaisedRock() {
 		var draft = draft(0, Map.of("BRIDGE","直线 桥1"),point(0,-5),point(0,18));
 		Terrain sea = (x,z) -> z < 0 || z >= 13 ? 62 : 40;
@@ -354,5 +381,70 @@ class RoutePlannerTest {
 		valid(result);
 		assertTrue(result.cells().stream().anyMatch(c -> c.source().contains("直角弯 桥")));
 		assertFalse(result.cells().stream().anyMatch(c -> coast.blocked(c.pos())));
+	}
+
+	@Test void stationAndBendOnlyUseSelectedSetPavement() {
+		Template ice = defaults.stream().filter(t -> t.name().equals("冰道 5格 直线 单")).findFirst().orElseThrow();
+		Map<BlockPos,net.minecraft.block.BlockState> packed = new LinkedHashMap<>(ice.blocks());
+		packed.replaceAll((p,s) -> s.isOf(Blocks.BLUE_ICE) ? Blocks.PACKED_ICE.getDefaultState() : s);
+		Template supply = new Template("自选浮冰",Kind.STRAIGHT,5,ice.sizeX(),ice.sizeY(),ice.sizeZ(),packed,
+				ice.ports(),false,false,ice.repeat(),List.of());
+		Template station = defaults.stream().filter(t -> t.name().equals("冰道车站")).findFirst().orElseThrow();
+		var draft = draft(5,Map.of(),point(0,-30),new Point(point(0,0).pos(),true,true,""),point(0,30));
+		var result = valid(RoutePlanner.plan(draft,List.of(supply,station),PLAIN,50000));
+		assertTrue(result.values().stream().noneMatch(c -> c.state().isOf(Blocks.BLUE_ICE)));
+		assertEquals(125,result.values().stream().filter(c -> c.source().contains("站道取自 自选浮冰") &&
+				c.state().isOf(Blocks.PACKED_ICE)).count());
+
+		Template straight = defaults.stream().filter(t -> t.name().equals("直线")).findFirst().orElseThrow();
+		Template corner = defaults.stream().filter(t -> t.name().equals("直角弯（大）")).findFirst().orElseThrow();
+		var ordinary = new LinkedHashMap<>(straight.blocks());
+		ordinary.replaceAll((p,s) -> s.isOf(Blocks.POWERED_RAIL) ? Blocks.RAIL.getDefaultState() : s);
+		var custom = new Template("普通铁路",Kind.STRAIGHT,0,straight.sizeX(),straight.sizeY(),straight.sizeZ(),ordinary,
+				straight.ports(),false,false,straight.repeat(),List.of());
+		var base = new LinkedHashMap<BlockPos,net.minecraft.block.BlockState>();
+		corner.blocks().forEach((p,s) -> base.put(p.rotate(net.minecraft.util.BlockRotation.CLOCKWISE_90).add(12,3,2),
+				s.isOf(Blocks.OAK_LOG) ? Blocks.STONE.getDefaultState() : s.rotate(net.minecraft.util.BlockRotation.CLOCKWISE_90)));
+		var bend = new Template("石质弯道",Kind.CORNER,0,18,7,16,base,List.of(),false,false,0,List.of());
+		var plan = RoutePlanner.plan(draft(0,Map.of(),point(0,30),point(0,0),point(30,0)),List.of(custom,bend),PLAIN,50000);
+		var cells = valid(plan);
+		assertTrue(cells.values().stream().noneMatch(c -> c.state().isOf(Blocks.POWERED_RAIL)));
+		assertEquals(26,cells.values().stream().filter(c -> c.source().startsWith("石质弯道") && c.state().isOf(Blocks.RAIL)).count());
+	}
+
+	@Test void automaticPreferredAndFixedUseFeasibilityFirst() {
+		Point high = new Point(new BlockPos(10,69,0),false,true,"");
+		var rejected = plan(PLAIN,draft(0,Map.of("SLOPE","k=0.25斜坡"),point(0,0),high));
+		assertTrue(rejected.issues().stream().anyMatch(Issue::blocking));
+		var fallback = valid(plan(PLAIN,draft(0,Map.of("@prefer.SLOPE","k=0.25斜坡"),point(0,0),high)));
+		assertTrue(fallback.values().stream().anyMatch(c -> c.source().startsWith("k=0.5斜坡")));
+		var preferred = valid(plan(PLAIN,draft(0,Map.of("@prefer.SLOPE","45度斜坡"),point(0,0),high)));
+		assertTrue(preferred.values().stream().anyMatch(c -> c.source().startsWith("45度斜坡")));
+	}
+
+	@Test void repeatedFillerProvenanceDistinguishesEachOccurrence() throws Exception {
+		var pieces=Templates.read(Map.of("a.nbt",PlannerInspectionTest.rail(8,false,false),
+				"b.nbt",PlannerInspectionTest.rail(3,false,false)),List.of("lock 0","kind 1 FILLER 0","lock 1"));
+		var plan=PlannerInspectionTest.route(pieces,12,0,Map.of());
+		var cells=valid(plan);
+		var labels=cells.values().stream().map(Cell::source).distinct().toList();
+		assertEquals(4,labels.size());
+		assertTrue(labels.stream().allMatch(x -> x.contains("旋转") && x.contains("截面1–3")));
+	}
+
+	@Test void clearanceChoosesTheSideWithFewerObstaclesWhileEconomyCountsItems() throws Exception {
+		Template plain=Templates.read(Map.of("a.nbt",PlannerInspectionTest.rail(8,false,false)),List.of()).get(0);
+		var heavy = new LinkedHashMap<>(plain.blocks());
+		for (int i=0;i<8;i++) heavy.put(new BlockPos(0,1,i),Blocks.STONE.getDefaultState());
+		var rich = new Template("加厚",Kind.STRAIGHT,0,8,2,8,heavy,plain.ports(),false,false,8,List.of());
+		var set=List.of(rich,plain);
+		Terrain ground = (x,z) -> x == -2 ? 64 : 62;
+		for (String mode : List.of("ECONOMY","CLEARANCE")) {
+			var result=valid(RoutePlanner.plan(draft(0,Map.of("@strategy",mode),point(0,0),point(0,7)),set,ground,10000));
+			assertTrue(result.values().stream().allMatch(c -> c.source().startsWith("a · ")));
+		}
+		var mandatory=valid(RoutePlanner.plan(draft(0,Map.of("STRAIGHT","加厚","@strategy","ECONOMY"),
+				point(0,0),point(0,7)),set,ground,10000));
+		assertTrue(mandatory.values().stream().allMatch(c -> c.source().startsWith("加厚 · ")));
 	}
 }

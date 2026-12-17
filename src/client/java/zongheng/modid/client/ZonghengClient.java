@@ -43,6 +43,7 @@ public final class ZonghengClient implements ClientModInitializer {
 			if (client.player == null || client.world == null) return;
 			String dimension = client.world.getRegistryKey().getValue().toString();
 			if (editor != null && !dimension.equals(editor.dimension)) editor = null;
+			if (editor!=null) editor.expire();
 			while (open.wasPressed()) {
 				if (!ClientPlayNetworking.canSend(Wire.ID)) {
 					client.player.sendMessage(Text.literal("服务器未启用兼容的纵横模组"), true);

@@ -18,39 +18,50 @@ import zongheng.modid.Model.Cell;
 import zongheng.modid.Model.View;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 
 /** Baked block models on a translucent atlas, with separate outlines for local discrepancies. */
 final class GhostRenderer {
-	private final List<Cell> nearby=new ArrayList<>();
+	private final List<List<Cell>> distanceBands=new ArrayList<>();
 	private final List<Box> frames=new ArrayList<>();
 	private final List<Integer> colors=new ArrayList<>();
 	private final Tint tint=new Tint();
+	GhostRenderer() {
+		for(int i=0;i<39;i++) distanceBands.add(new ArrayList<>());
+	}
 
-	void draw(WorldRenderContext context,View view,List<List<Cell>> groups,boolean clearance,int cut) {
+	void draw(WorldRenderContext context,View view,List<List<Cell>> groups,boolean clearance,Clip clip,java.util.Set<BlockPos> done) {
 		var world=context.world();
 		var eye=context.camera().getPos();
-		nearby.clear();
+		for(var band:distanceBands) band.clear();
 		frames.clear();
 		colors.clear();
 		for (List<Cell> group:groups) {
 			for (Cell cell:group) {
 				var p=cell.pos();
-				if (p.getY()>cut || !p.isWithinDistance(eye,48) || view.unknown().contains(p.asLong())) continue;
+				if (!clip.contains(p) || !p.isWithinDistance(eye,48) || view.unknown().contains(p.asLong())) continue;
 				if (!world.getChunkManager().isChunkLoaded(p.getX()>>4,p.getZ()>>4)) continue;
 				if (context.frustum()!=null && !context.frustum().isVisible(new Box(p).expand(.15))) continue;
-				nearby.add(cell);
+				double x=p.getX()+.5-eye.x,y=p.getY()+.5-eye.y,z=p.getZ()+.5-eye.z;
+				int band=view.blocked().contains(p.asLong())?0:1+(int)((x*x+y*y+z*z)/64);
+				distanceBands.get(Math.min(band,38)).add(cell);
 			}
 		}
-		nearby.sort(Comparator.comparingDouble(cell -> Vec3d.ofCenter(cell.pos()).squaredDistanceTo(eye)));
+		// Quantized distance buckets avoid re-sorting thousands of projected blocks by floating depth.
 		var matrices=context.matrixStack();
 		var vertices=context.consumers();
 		int remaining=3200;
-		for (Cell cell:nearby) {
+		render: for (var band:distanceBands) for (Cell cell:band) {
 			var p=cell.pos();
 			var target=cell.state();
 			var actual=world.getBlockState(p);
+			if(done.contains(p) && actual!=target && !view.blocked().contains(p.asLong())) {
+				if(zongheng.modid.server.Construction.stable(cell,actual)) continue;
+				frames.add(new Box(p).offset(-eye.x,-eye.y,-eye.z).expand(.008));
+				colors.add(ToolScreen.GOLD);
+				if (--remaining==0) break render;
+				continue;
+			}
 			if (target.isAir() && actual.isAir() && !clearance) continue;
 			boolean obstacle=actual!=target && !actual.isAir() && !(cell.pier() && actual.isOf(Blocks.WATER));
 			if (obstacle || target.isAir() || actual==target) {
@@ -62,7 +73,7 @@ final class GhostRenderer {
 				int color=obstacle?ToolScreen.RED:cell.derived()?Blueprint.AUTO:ToolScreen.TEAL;
 				model(matrices,vertices,target,p,eye,color);
 			}
-			if (--remaining==0) break;
+			if (--remaining==0) break render;
 		}
 		if (!frames.isEmpty()) {
 			var lines=vertices.getBuffer(RenderLayer.getLines());

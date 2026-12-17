@@ -7,6 +7,8 @@ import zongheng.modid.template.BlueprintReader.Region;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 import static zongheng.modid.template.BlueprintReader.*;
@@ -64,6 +66,7 @@ public final class Templates {
 								part.name.chars().noneMatch(Character::isISOControl), "模板名称无效");
 					}
 					case "kind" -> {
+						part.customKind = true;
 						part.kind = Kind.valueOf(words[2].toUpperCase(Locale.ROOT));
 						if (words.length > 3) part.width = Integer.parseInt(words[3]);
 						require(Set.of(-1, 0, 5, 7).contains(part.width), "请指定铁路 0 或冰道 5、7");
@@ -71,6 +74,8 @@ public final class Templates {
 					case "port", "remove" -> {
 						var d = Direction.byName(words[2].toLowerCase(Locale.ROOT));
 						require(d != null && d.getAxis().isHorizontal(), "请指定东南西北接口");
+						part.ambiguous.remove(d);
+						part.corrected.add(d);
 						part.ports.removeIf(p -> p.outward() == d);
 						if (words[0].equals("port")) part.ports.add(new Port(pos(words, 3), d));
 					}
@@ -89,6 +94,11 @@ public final class Templates {
 						require(part.width > 0 && (part.kind == Kind.SLOPE || part.kind == Kind.SLOPE_TUNNEL), "请选择冰道升降段");
 						part.lift = true;
 					}
+					case "grade" -> {
+						require(part.width == 0 && (part.kind == Kind.SLOPE || part.kind == Kind.SLOPE_TUNNEL), "请选择铁路坡道");
+						part.grade = Integer.parseInt(words[2]);
+						require(part.grade >= 0 && part.grade <= 32, "每层水平距离应为 1 至 32，0 表示自动");
+					}
 					case "exclude" -> {
 						require((work += part.blocks.size()) <= MAX_VOLUME, "校正工作量过大");
 						var area = zone(words, part);
@@ -105,10 +115,12 @@ public final class Templates {
 						var rest = new Analysis(new Region(r.source(), part.name, r.origin(), r.size(), data,
 								r.skipped() + part.blocks.size() - data.size(), r.hadWater()));
 						rest.locks.addAll(part.locks);
+						inherit(part, rest);
 						parts.set(i, rest);
 					}
 					case "repeat" -> {
 						part.repeat = Integer.parseInt(words[2]);
+						part.customPeriod = true;
 						require(!part.machine && part.repeat > 0 && part.repeat <= Math.max(part.region.size().getX(),
 								part.region.size().getZ()), "无法指定此重复单元");
 					}
@@ -120,6 +132,8 @@ public final class Templates {
 						require(part.locks.stream().noneMatch(z -> z.cut(axis,cut)), "切面穿过禁切区");
 						List<Region> fragments = partition(part.region, axis, cut);
 						Analysis left = new Analysis(fragments.get(0)), right = new Analysis(fragments.get(1));
+						inherit(part, left);
+						inherit(part, right);
 						for (Template.Zone zone : part.locks) {
 							transfer(part, zone, zone.min().getComponentAlongAxis(axis) < cut ? left : right);
 						}
@@ -141,6 +155,8 @@ public final class Templates {
 						Analysis result = new Analysis(new Region(joint.source(), joint.name(), joint.origin(), joint.size(), joint.blocks(),
 								part.region.skipped()+other.region.skipped(), part.region.hadWater() || other.region.hadWater()));
 						result.locked = part.locked || other.locked;
+						inherit(part, result);
+						inherit(other, result);
 						for (var zone : part.locks) transfer(part, zone, result);
 						for (var zone : other.locks) transfer(other, zone, result);
 						parts.set(i, result);
@@ -160,7 +176,17 @@ public final class Templates {
 			}
 			if (!part.name.equals(base)) part.notes.add("同名样板已区分为 " + part.name);
 		}
-		return parts.stream().map(Analysis::build).toList();
+		var digests = new HashMap<String,String>();
+		return parts.stream().map(part -> part.build(digests.computeIfAbsent(part.region.source(),
+				file -> digest(files.get(file))))).toList();
+	}
+
+	private static String digest(byte[] data) {
+		try {
+			return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	private static BlockPos pos(String[] words, int offset) {
@@ -189,9 +215,60 @@ public final class Templates {
 		next.locks.add(moved);
 	}
 
+	/** Change of origin must not discard unrelated author corrections. */
+	private static void inherit(Analysis old, Analysis next) {
+		BlockPos delta = old.region.origin().subtract(next.region.origin());
+		if (old.customKind) {
+			require(!next.customKind || old.kind == next.kind && old.width == next.width, "两件手选类型不一致，请先校正");
+			next.customKind = true;
+			next.kind = old.kind;
+			next.width = old.width;
+		}
+		for (BlockPos prior : old.manualStops) {
+			BlockPos moved = prior.add(delta);
+			if (next.blocks.containsKey(moved)) next.manualStops.add(moved);
+			else next.notes.add("停靠点 " + prior.toShortString() + " 不在此件内");
+		}
+		for (Direction dir : old.corrected) {
+			Port custom = old.ports.stream().filter(p -> p.outward() == dir).findFirst().orElse(null);
+			Port shifted = custom == null ? null : new Port(custom.center().add(delta), dir);
+			if (shifted != null && !next.valid(shifted)) {
+				next.notes.add("原接口 " + dir + " " + custom.center().toShortString() + " 已超出通道，需复核");
+				continue;
+			}
+			if (!next.corrected.add(dir)) {
+				var current = next.ports.stream().filter(p -> p.outward() == dir).findFirst().orElse(null);
+				require(Objects.equals(current, shifted), "合并后手选端口冲突 " + dir);
+				continue;
+			}
+			next.ambiguous.remove(dir);
+			next.ports.removeIf(p -> p.outward() == dir);
+			if (shifted != null) next.ports.add(shifted);
+		}
+		if (old.customPeriod) {
+			if (next.machine || old.repeat > Math.max(next.region.size().getX(), next.region.size().getZ()))
+				next.notes.add("原周期 " + old.repeat + " 不适合新尺寸或机器，已自动识别");
+			else {
+				require(!next.customPeriod || next.repeat == old.repeat, "合并后手选周期冲突");
+				next.customPeriod = true;
+				next.repeat = old.repeat;
+			}
+		}
+		if (old.grade != 0) {
+			require(next.grade == 0 || next.grade == old.grade, "合并后手选坡率冲突");
+			next.grade = old.grade;
+		}
+		if (old.lift) next.notes.add("结构已经改变，升降段需重新试航");
+	}
+
 	// Traverse actual occupied cells. Corner contact keeps hanging details
 	// together. A single empty cell between a pair of rails is intentional.
 	private static void separate(Region region, List<Analysis> parts) {
+		if (Fingerprints.match(region.blocks()) != Template.Identity.UNKNOWN) {
+			require(parts.size() < MAX_PARTS, "模板区域超过 " + MAX_PARTS);
+			parts.add(new Analysis(region));
+			return;
+		}
 		int sx = region.size().getX(), sy = region.size().getY(), sz = region.size().getZ();
 		int layer = sx * sz;
 		var remaining = new BitSet(layer * sy);
@@ -215,6 +292,13 @@ public final class Templates {
 							if (x + dx < 0 || x + dx >= sx) continue;
 							int neighbor = value + dy * layer + dz * sx + dx;
 							if (!remaining.get(neighbor)) continue;
+							// Never bridge a blank column of pavement. Only a pair
+							// of parallel bare rails may span a single empty cell.
+							if (Math.abs(dx) == 2 || Math.abs(dz) == 2) {
+								var d = dx != 0 ? Direction.NORTH : Direction.EAST;
+								if (!Analysis.aligns(region.blocks().get(new BlockPos(x,y,z)), d) ||
+										!Analysis.aligns(region.blocks().get(new BlockPos(x+dx,y,z+dz)), d)) continue;
+							}
 							remaining.clear(neighbor);
 							queue[tail++] = neighbor;
 						}
