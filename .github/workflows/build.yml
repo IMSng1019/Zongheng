@@ -9,9 +9,22 @@ on: [pull_request, push]
 jobs:
   build:
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: Zongheng
     steps:
       - name: checkout repository
         uses: actions/checkout@v6
+        with:
+          path: Zongheng
+          persist-credentials: false
+      - name: checkout ATP 1.2.0
+        uses: actions/checkout@v6
+        with:
+          repository: IMSng1019/advanced-teleport
+          ref: 0d6405c184625029dae8905c3c2aa003400b7f7d
+          path: ATP
+          persist-credentials: false
       - name: validate gradle wrapper
         uses: gradle/actions/wrapper-validation@v6
       - name: setup jdk
@@ -19,30 +32,29 @@ jobs:
         with:
           java-version: '25'
           distribution: 'microsoft'
-      - name: make gradle wrapper executable
-        run: chmod +x ./gradlew
-      - name: build
-        run: ./gradlew -Pstandalone build
-      - name: capture build artifacts
+      - name: make gradle wrappers executable
+        run: chmod +x ./gradlew ../ATP/gradlew
+      - name: build ATP compile dependency
+        working-directory: ATP
+        run: ./gradlew remapJar
+      - name: build Zongheng and test without ATP loaded
+        run: ./gradlew build runGametest
+      - name: test with ATP loaded
+        run: |
+          mv build/gametest-results.xml build/gametest-results-no-atp.xml
+          mv build/gametest/logs/latest.log build/gametest-no-atp.log
+          ./gradlew -PwithAtp runGametest
+      - name: upload Zongheng
         uses: actions/upload-artifact@v7
         with:
-          name: Standalone
-          path: build/libs/zongheng-standalone-*.jar
-
-  game-tests:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-java@v5
-        with:
-          java-version: '25'
-          distribution: 'microsoft'
-      - run: chmod +x ./gradlew
-      - run: ./gradlew -Pstandalone runGametest
+          archive: false
+          if-no-files-found: error
+          path: Zongheng/build/libs/zongheng-*.jar
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: GameTest-report
           path: |
-            build/gametest-results.xml
-            build/gametest/logs/latest.log
+            Zongheng/build/gametest-results*.xml
+            Zongheng/build/gametest-no-atp.log
+            Zongheng/build/gametest/logs/latest.log

@@ -46,7 +46,7 @@ public final class WithdrawalGameTests implements FabricGameTest {
 		if (linked) {
 			test.assertTrue(p.registered.size()==2 && registered(server,prefix).equals(p.registered.keySet()),"真实路站登记失败 "+p.atp);
 		} else {
-			// Standalone represents a server reopening a previously linked world.
+			// Reopen a previously linked world without ATP installed.
 			p.registered.put(prefix+"road/0","prior-road");
 			p.registered.put(prefix+"station/0","prior-station");
 		}
@@ -95,8 +95,7 @@ public final class WithdrawalGameTests implements FabricGameTest {
 		test.complete();
 	}
 
-	// Read the public snapshot only in linked runs. The standalone compilation
-	// and class loader must have no hard references to ATP.
+	// Keep this test loadable when ATP is absent from the runtime classpath.
 	private static Set<String> registered(MinecraftServer server,String prefix) throws ReflectiveOperationException {
 		var api=Class.forName("advanced_teleport.api.AdvancedTeleportApi");
 		Object snapshot=api.getMethod("snapshot",MinecraftServer.class).invoke(null,server);

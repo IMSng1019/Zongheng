@@ -28,8 +28,8 @@
 ## 安装
 
 1. 客户端与服务端使用 Minecraft 1.20.4、Fabric Loader 0.20.1 或以上和匹配的 Fabric API。开发验证使用 0.97.3+1.20.4。模组目标为 Java 17。
-2. 从[独立版](build/libs/zongheng-standalone-2.0.0.jar)和[支持 ATP 的版本](build/libs/zongheng-atp-2.0.0.jar)中选一个，把同一份 JAR 复制到两端的 `mods/`。单机只需安装一次。`-sources.jar` 用于读源码。无需另外安装 Litematica，无需拷贝投影目录。
-3. 使用联动版时可另外安装 Advanced Teleport 1.2.0。按 ATP 自身要求安装。纵横在验收通车后自动登记，未装 ATP 时保留全部规划与施工功能。
+2. 将同一份 [zongheng-2.0.0.jar](build/libs/zongheng-2.0.0.jar) 放入客户端和服务端的 `mods/`，单机只装一次。升级时移除旧的纵横 JAR，目录里只留这一份。`-sources.jar` 仅供读源码。无需另装 Litematica 或拷贝投影目录。
+3. **ATP 可选。** 纵横自带联动适配器。按 [Advanced Teleport](https://github.com/IMSng1019/advanced-teleport#安装与构建) 的说明在两端安装 ATP 1.2.0，通车验收后即可自动登记路网。未装 ATP 也能规划、审批、施工和巡检，日后加装无需更换纵横。
 4. 先备份世界，在副本上校验服务器保护规则、材料账及实际试车效果。首次运行后检查服务端日志中“纵横已加载 31 件默认样板”。
 
 ## 从旧版升级
@@ -87,12 +87,13 @@
 
 ## 构建和复测
 
-设 `JAVA_HOME` 指向 JDK 25，使用仓库 Gradle Wrapper。默认查找 `../ATP/build/libs/advanced_teleport-1.2.0.jar`，也可用 `-PatpJar=路径` 提供该编译依赖。缺失时默认构建独立版。`-Pstandalone` 强制独立构建，`-PwithAtp` 要求存在 ATP 编译依赖。两种版本均自动检查发行包的适配器和模板。发行包不会内嵌 ATP。
+设 `JAVA_HOME` 指向 JDK 25，使用仓库 Gradle Wrapper。编译适配器需要 ATP 1.2.0。可在相邻的 [ATP 工程](https://github.com/IMSng1019/advanced-teleport/tree/0d6405c184625029dae8905c3c2aa003400b7f7d) 中运行 `.\gradlew.bat remapJar`，生成 `../ATP/build/libs/advanced_teleport-1.2.0.jar`，或给纵横的构建命令追加 `"-PatpJar=路径"` 指定已有 JAR。
+
+`build` 生成 `build/libs/zongheng-2.0.0.jar`，自动核对文件名、联动适配器和 31 件样板。源码包单独放在 `build/sources/`。发行包不内嵌 ATP。`-PwithAtp` 仅用于在开发环境加载 ATP，不改变发行包。
 
 ```powershell
 .\gradlew.bat test
-.\gradlew.bat -Pstandalone build
-.\gradlew.bat -PwithAtp build
+.\gradlew.bat build
 .\gradlew.bat runGametest
 .\gradlew.bat -PwithAtp runGametest
 .\gradlew.bat runClient
@@ -101,6 +102,6 @@
 
 仅开发环境可设置 `ZONGHENG_CLIENT_CHECK=true` 运行自动客户端流程，会新建独立测试世界并退出。严格模式使用 `-PstrictClient -PwithAtp runClient`。专服首次运行请自行核对 Minecraft EULA，`-PsmokeServer runServer --args="nogui"` 在 60 刻后正常关服。GameTest 和这些测试入口均从发行包排除。
 
-使用 `-PshortcutCheck runClient` 单独复测快捷操作。可追加 `-PwithModMenu` 和 `-PareaHintsJar=路径` 联调。纵横优先使用 Area Hints API 1.5.0 的 `QUICK_ACTIONS`，也兼容原版 4.9.5 的快捷面板。两种纵横发行包都支持联动，无需打包这两个可选模组。
+使用 `-PshortcutCheck runClient` 单独复测快捷操作。可追加 `-PwithModMenu` 和 `-PareaHintsJar=路径` 联调。纵横优先使用 Area Hints API 1.5.0 的 `QUICK_ACTIONS`，也兼容原版 4.9.5 的快捷面板。
 
 工程沿用 [CC0-1.0](LICENSE)。投影原件位于 [litematic](litematic/)。

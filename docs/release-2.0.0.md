@@ -5,14 +5,11 @@
 ## 安装与回退
 
 1. 停服并备份整份世界、玩家数据、ATP 记录和配置。建议先在副本检查一项在建工程和一条运营线路。改线期间若旧路口已有停滞矿车，请先核对车辆和货物。
-2. 选用一份发行 JAR，客户端与服务器同步替换旧版。单机只装一次。两份 JAR 不可同时安装。新协议使用 `works_v4`。选择联动版时另按 ATP 说明安装 Advanced Teleport 1.2.0。发行包不包含 ATP 本体。
+2. 客户端与服务器同步替换旧版，`mods/` 里只保留一份 [zongheng-2.0.0.jar](../build/libs/zongheng-2.0.0.jar)。单机只装一次。新协议使用 `works_v4`。需要自动登记路网时，在两端另装 Advanced Teleport 1.2.0。纵横已包含适配器，未安装 ATP 时仍可独立运行。
 3. 启动后检查 31 件默认样板、仓库、运营与巡检状态。1.4.0 的归档若保留着未撤回的登记，升级后在后台逐个核对最后一份归档元数据，无需读旧方案。ATP 可用时按归属及内容摘要撤回已失效的路站。缺失、损坏或归属不符的记录须服主核查。
 4. 既有已批工程沿用逐格方案。重开草稿请重新预览。恢复施工、发生装填或背包保存异常时，请核对玩家背包、机器槽位和施工记录。回退时恢复同一时点的整份备份。
 
-| 本地发行文件 | 字节 | SHA-256 |
-| --- | ---: | --- |
-| [独立版](../build/libs/zongheng-standalone-2.0.0.jar) | 621980 | `38C45B071A52BD28C908AF7D27F918F4C8FFAD4325A3EDA05A13B8D4FB41B11A` |
-| [ATP 联动版](../build/libs/zongheng-atp-2.0.0.jar) | 627979 | `16C6650BDED2D60FDBA860D84CF5899D1F49C6411C152D0DDB19BF6CB5582ABF` |
+2026-12-19 起统一发布一个安装包。[首发文件的校验值](https://github.com/IMSng1019/Zongheng/blob/f7860fe88696c0f9352b39d9f119cbd9076d48eb/docs/release-2.0.0.md#安装与回退)仅适用于 12 月 18 日的构建。
 
 ## 从选线到运营
 
@@ -28,7 +25,7 @@
 
 图中原稿与省料候选均为 56 格。该例采用省料方案时少用 69 块平滑石台阶、多用 46 个拉杆，由 368 件降至 345 件。自动测试在比选后撤销编辑，按 368 件原方案实际施工。
 
-## 回归证据
+## 2026-12-18 首发回归记录
 
 | 环境 | 本轮结果 |
 | --- | --- |
@@ -52,25 +49,25 @@
 
 ## 复测方式
 
-使用仓库根目录的 Gradle Wrapper。联动版要求同级 ATP 工程的 1.2.0 构建产物，或以 `-PatpJar=路径` 指定。自动客户端测试仅在开发环境生效，会建立新的测试世界并自行退出。以日志中的 `ZONGHENG_CLIENT_CHECK_PASS` 为准。
+先[准备 ATP 编译依赖](../README.md#构建和复测)，使用仓库根目录的 Gradle Wrapper。构建一次后，分别在未加载和加载 ATP 的环境中复测。自动客户端测试仅在开发环境生效，会建立新的测试世界并自行退出。以日志中的 `ZONGHENG_CLIENT_CHECK_PASS` 为准。
 
 ```powershell
-.\gradlew.bat --offline -Pstandalone test --rerun build runGametest
-.\gradlew.bat --offline -PwithAtp test --rerun build runGametest
+.\gradlew.bat --offline test --rerun build runGametest
+.\gradlew.bat --offline -PwithAtp runGametest
 .\gradlew.bat --offline -PwithAtp -PsmokeServer runServer --args="nogui --world Zongheng-v200-atp-smoke"
 $env:ZONGHENG_CLIENT_CHECK = "true"
-.\gradlew.bat --offline -Pstandalone runClient
+.\gradlew.bat --offline runClient
 .\gradlew.bat --offline -PwithAtp runClient
 .\gradlew.bat --offline -PstrictClient -PwithAtp runClient
 Remove-Item Env:ZONGHENG_CLIENT_CHECK
 ```
 
-四次进程重启验证使用独立版和同一空白测试世界，每次整组验证使用新名称。仅在已经接受 Minecraft EULA 的本机测试服执行。
+四次进程重启验证在未加载 ATP 的同一空白测试世界中进行，每次整组验证使用新名称。仅在已经接受 Minecraft EULA 的本机测试服执行。
 
 ```powershell
 $world = "Zongheng-restart-check-" + [guid]::NewGuid()
 foreach ($n in 1..4) {
-	.\gradlew.bat --offline -Pstandalone -PsmokeServer -PrestartCheck runServer --args="nogui --world $world"
+	.\gradlew.bat --offline -PsmokeServer -PrestartCheck runServer --args="nogui --world $world"
 	if ($LASTEXITCODE -ne 0) { break }
 }
 ```

@@ -85,16 +85,8 @@ if (project.hasProperty('shortcutCheck')) {
 }
 
 def atp = file(findProperty('atpJar') ?: '../ATP/build/libs/advanced_teleport-1.2.0.jar')
-def linked = atp.isFile() && !project.hasProperty('standalone')
-if (project.hasProperty('withAtp') && !linked) {
-	throw new GradleException("ATP build requested. Remove -Pstandalone and supply an ATP 1.2.0 JAR via -PatpJar=path")
-}
-base {
-	archivesName = linked ? 'zongheng-atp' : 'zongheng-standalone'
-}
-if (!linked) {
-	logger.lifecycle("Building standalone edition without the ATP adapter")
-	sourceSets.main.java.exclude '**/AtpProvider.java'
+if (!atp.isFile()) {
+	throw new GradleException("Missing ATP 1.2.0 compile dependency at ${atp}. Build ../ATP or supply -PatpJar=path/to/advanced_teleport-1.2.0.jar")
 }
 
 dependencies {
@@ -102,12 +94,11 @@ dependencies {
 	modCompileOnly(modMenu) { transitive = false }
 	if (project.hasProperty('withModMenu')) modLocalRuntime(modMenu) { transitive = false }
 	if (project.hasProperty('areaHintsJar')) modLocalRuntime files(project.property('areaHintsJar'))
-	if (linked) {
-		modCompileOnly files(atp)
-		if (project.hasProperty('withAtp')) {
-			modLocalRuntime files(atp)
-			runtimeOnly 'org.xerial:sqlite-jdbc:3.49.1.0'
-		}
+	// Always compile the adapter. Only load ATP in development runs that request it.
+	modCompileOnly files(atp)
+	if (project.hasProperty('withAtp')) {
+		modLocalRuntime files(atp)
+		runtimeOnly 'org.xerial:sqlite-jdbc:3.49.1.0'
 	}
 	testImplementation platform('org.junit:junit-bom:5.12.2')
 	testImplementation 'org.junit.jupiter:junit-jupiter'
@@ -155,13 +146,15 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 java {
-	// Loom will automatically attach sourcesJar to a RemapSourcesJar task and to the "build" task
-	// if it is present.
-	// If you remove this line, sources will not be generated.
 	withSourcesJar()
 
 	sourceCompatibility = JavaVersion.VERSION_17
 	targetCompatibility = JavaVersion.VERSION_17
+}
+
+// Keep build/libs reserved for the installable mod.
+tasks.named('remapSourcesJar') {
+	destinationDirectory = layout.buildDirectory.dir('sources')
 }
 
 jar {
@@ -179,12 +172,17 @@ def distribution = tasks.named('remapJar').flatMap { it.archiveFile }
 def verifyDistribution = tasks.register('verifyDistribution') {
 	dependsOn 'remapJar'
 	inputs.file(distribution)
-	inputs.property('linked', linked)
+	def expectedName = "zongheng-${project.version}.jar"
 	doLast {
-		new java.util.zip.ZipFile(distribution.get().asFile).withCloseable { zip ->
+		def archive = distribution.get().asFile
+		if (archive.name != expectedName)
+			throw new GradleException("Expected ${expectedName}, got ${archive.name}")
+		new java.util.zip.ZipFile(archive).withCloseable { zip ->
 			def entries = zip.entries().collect { it.name }
-			if (entries.contains('zongheng/modid/server/AtpProvider.class') != linked)
-				throw new GradleException('ATP adapter does not match selected distribution')
+			if (!entries.contains('zongheng/modid/server/AtpProvider.class'))
+				throw new GradleException('Missing ATP adapter in distribution')
+			if (entries.any { it.startsWith('advanced_teleport/') || it.startsWith('META-INF/jars/advanced_teleport-') })
+				throw new GradleException('ATP must not be bundled in the distribution')
 			if (entries.any { it.contains('ClientCheck') || it.endsWith('GameTests.class') || it.endsWith('ServerCheck.class') })
 				throw new GradleException('Development classes present in distribution')
 			if (entries.count { it.endsWith('.litematic') } != 31)

@@ -115,7 +115,7 @@
 
 ### 逐格渲染基准
 
-在独立超平坦世界中，以 56 × 56 格石质路基和 784 格铁轨组成 3920 格方案。视口为 285 × 198 个界面像素，3D 模式每格 5 像素。每种操作预热 40 帧后记录 120 帧。以下为 2026-12-19 本机独立版实测，未加载钠或光影。单位为毫秒，表中分别列出中位数和第 95 百分位数。
+在独立超平坦世界中，以 56 × 56 格石质路基和 784 格铁轨组成 3920 格方案。视口为 285 × 198 个界面像素，3D 模式每格 5 像素。每种操作预热 40 帧后记录 120 帧。以下为 2026-12-19 本机实测，未加载 ATP、钠或光影。单位为毫秒，表中分别列出中位数和第 95 百分位数。
 
 | 操作 | 蓝图优化前 | 蓝图优化后 | 地表优化前 | 地表优化后 |
 | --- | ---: | ---: | ---: | ---: |
@@ -129,7 +129,7 @@
 ```powershell
 $env:ZONGHENG_CLIENT_CHECK = 'true'
 $env:ZONGHENG_RENDER_BENCH = 'true'
-.\gradlew.bat -Pstandalone runClient
+.\gradlew.bat runClient
 Select-String -Path run/logs/latest.log -Pattern 'ZONGHENG_RENDER|ZONGHENG_CLIENT_CHECK'
 Remove-Item Env:ZONGHENG_RENDER_BENCH, Env:ZONGHENG_CLIENT_CHECK
 ```
