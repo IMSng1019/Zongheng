@@ -1,0 +1,7 @@
+{
+	"required": true,
+	"package": "zongheng.modid.client.mixin",
+	"compatibilityLevel": "JAVA_17",
+	"client": ["ToolbarKeyMixin"],
+	"injectors": {"defaultRequire": 1}
+}

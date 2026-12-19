@@ -5,11 +5,10 @@ plugins {
 
 repositories {
 	mavenCentral()
-	// Add repositories to retrieve artifacts from in here.
-	// You should only use this when depending on other mods because
-	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
-	// See https://docs.gradle.org/current/userguide/declaring_repositories.html
-	// for more information about repositories.
+	maven {
+		url 'https://maven.terraformersmc.com/'
+		content { includeGroup 'com.terraformersmc' }
+	}
 }
 
 loom {
@@ -24,6 +23,10 @@ loom {
 }
 
 sourceSets {
+	test {
+		compileClasspath += sourceSets.client.output
+		runtimeClasspath += sourceSets.client.output
+	}
 	gametest {
 		compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
 		runtimeClasspath += sourceSets.main.runtimeClasspath + sourceSets.main.output
@@ -48,6 +51,13 @@ loom {
 				vmArg '-Dzongheng.test.strict=true'
 			}
 		}
+		if (project.hasProperty('shortcutCheck')) {
+			client {
+				runDir 'build/shortcut-client'
+				vmArg '-Dzongheng.test.shortcuts=true'
+				environmentVariable 'ZONGHENG_CLIENT_CHECK', 'true'
+			}
+		}
 		gametest {
 			server()
 			name 'Zongheng GameTests'
@@ -55,6 +65,21 @@ loom {
 			vmArg '-Dfabric-api.gametest'
 			vmArg "-Dfabric-api.gametest.report-file=${project.layout.buildDirectory.file('gametest-results.xml').get().asFile.absolutePath}"
 			runDir 'build/gametest'
+		}
+	}
+}
+
+if (project.hasProperty('shortcutCheck')) {
+	def home = layout.buildDirectory.dir('shortcut-client').get().asFile
+	tasks.named('runClient') {
+		doFirst {
+			home.mkdirs()
+			def options = new File(home, 'options.txt')
+			if (!options.exists()) options.setText('onboardAccessibility:false\nlang:zh_cn\nguiScale:2\npauseOnLostFocus:false\ntutorialStep:none\n', 'UTF-8')
+		}
+		doLast {
+			if (!new File(home, 'logs/latest.log').getText('UTF-8').contains('ZONGHENG_CLIENT_CHECK_PASS step=200'))
+				throw new GradleException('Shortcut check failed. See build/shortcut-client/logs/latest.log')
 		}
 	}
 }
@@ -73,6 +98,10 @@ if (!linked) {
 }
 
 dependencies {
+	def modMenu = "com.terraformersmc:modmenu:${project.modmenu_version}"
+	modCompileOnly(modMenu) { transitive = false }
+	if (project.hasProperty('withModMenu')) modLocalRuntime(modMenu) { transitive = false }
+	if (project.hasProperty('areaHintsJar')) modLocalRuntime files(project.property('areaHintsJar'))
 	if (linked) {
 		modCompileOnly files(atp)
 		if (project.hasProperty('withAtp')) {

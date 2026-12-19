@@ -1,5 +1,18 @@
 {
 	"key.categories.zongheng": "纵横",
-	"key.zongheng.open": "打开工程与规划图",
-	"key.zongheng.project": "切换现场投影"
+	"key.zongheng.shortcut": "短按打开规划图，长按切换现场投影",
+	"action.zongheng.open": "纵横 · 打开规划图",
+	"action.zongheng.project": "纵横 · 切换现场投影",
+	"menu.zongheng.title": "纵横 · 快捷键",
+	"menu.zongheng.tap": "短按打开规划图",
+	"menu.zongheng.hold": "长按约 0.5 秒切换现场投影",
+	"menu.zongheng.binding": "绑定键　%s",
+	"menu.zongheng.listening": "按下新键，Esc 取消",
+	"menu.zongheng.areas_hold": "长按 %s 打开 Area Hints 快捷面板",
+	"menu.zongheng.areas_actions": "选择「纵横 · 打开规划图」或「纵横 · 切换现场投影」",
+	"menu.zongheng.areas_settings": "打开 Area Hints 按键设置",
+	"message.zongheng.incompatible": "服务器未启用兼容的纵横模组",
+	"message.zongheng.preview_first": "请先在纵横规划图完成预览",
+	"message.zongheng.projection_on": "纵横 · 已开启现场投影",
+	"message.zongheng.projection_off": "纵横 · 已隐藏投影"
 }

@@ -5,6 +5,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.*;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.Text;
@@ -13,6 +14,8 @@ import zongheng.modid.Model.*;
 import zongheng.modid.Wire;
 
 public final class ZonghengClient implements ClientModInitializer {
+	static KeyBinding shortcut;
+	private static final ShortcutPress PRESS = new ShortcutPress();
 	private Editor editor;
 	private Wire.Inbox inbox = new Wire.Inbox();
 
@@ -29,8 +32,10 @@ public final class ZonghengClient implements ClientModInitializer {
 				throw new IllegalStateException("缺少开发客户端测试源集",e);
 			}
 		}
-		var open = key("open", GLFW.GLFW_KEY_J);
-		var project = key("project", GLFW.GLFW_KEY_O);
+		if (!AreaHintsIntegration.register(this::openPlanner, this::toggleProjection)) {
+			shortcut = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.zongheng.shortcut",
+				InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_X, "key.categories.zongheng"));
+		}
 		ClientPlayNetworking.registerGlobalReceiver(Wire.ID, (client, network, buf, sender) ->
 			inbox.receive(buf, Reply.class, reply -> client.execute(() -> {
 				if (editor != null && client.getNetworkHandler() == network) editor.receive(reply);
@@ -39,46 +44,70 @@ public final class ZonghengClient implements ClientModInitializer {
 			if (editor!=null) editor.flush();
 			editor = null;
 			inbox = new Wire.Inbox();
+			tickShortcut(false);
 		});
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
-			if (client.player == null || client.world == null) return;
+			if (client.player == null || client.world == null) {
+				tickShortcut(false);
+				return;
+			}
 			String dimension = client.world.getRegistryKey().getValue().toString();
 			if (editor != null && !dimension.equals(editor.dimension)) {
 				editor.flush();
 				if (client.currentScreen==editor) client.setScreen(null);
 				editor = null;
+				tickShortcut(false);
+				return;
 			}
 			if (editor!=null) editor.expire();
-			while (open.wasPressed()) {
-				if (!ClientPlayNetworking.canSend(Wire.ID)) {
-					client.player.sendMessage(Text.literal("服务器未启用兼容的纵横模组"), true);
-					continue;
-				}
-				open(client);
-			}
-			while (project.wasPressed()) {
-				if (editor == null || editor.scene == null) {
-					client.player.sendMessage(Text.literal("请先在纵横规划图完成预览"), true);
-				} else {
-					editor.projection = !editor.projection;
-					client.player.sendMessage(Text.literal(editor.projection ? "纵横 · 已开启现场投影" : "纵横 · 已隐藏投影"), true);
-				}
-			}
+			tickShortcut(client.currentScreen == null && client.getOverlay() == null && client.isWindowFocused());
 		});
 		WorldRenderEvents.AFTER_ENTITIES.register(context -> {
 			if (editor != null && editor.projection && editor.scene != null) editor.project(context);
 		});
 	}
 
-	private Editor open(net.minecraft.client.MinecraftClient client) {
+	public static void onToolbarSlot() {
+		if (shortcut != null) PRESS.cancelUntilRelease();
+	}
+
+	private void tickShortcut(boolean active) {
+		if (shortcut == null) return;
+		boolean pressed = false;
+		while (shortcut.wasPressed()) pressed = true;
+		switch (PRESS.tick(active, pressed, shortcut.isPressed())) {
+			case OPEN -> openPlanner();
+			case PROJECT -> toggleProjection();
+		}
+	}
+
+	private void openPlanner() {
+		var client = MinecraftClient.getInstance();
+		if (client.world == null || client.player == null) return;
+		if (!ClientPlayNetworking.canSend(Wire.ID)) {
+			client.player.sendMessage(Text.translatable("message.zongheng.incompatible"), true);
+			return;
+		}
+		open(client);
+	}
+
+	private Editor open(MinecraftClient client) {
 		if (editor == null) editor = new Editor(client.world.getRegistryKey().getValue().toString(), client.player.getBlockPos());
 		client.setScreen(editor);
 		editor.refresh();
 		return editor;
 	}
 
-	private static KeyBinding key(String name, int key) {
-		return KeyBindingHelper.registerKeyBinding(new KeyBinding("key.zongheng." + name, InputUtil.Type.KEYSYM, key, "key.categories.zongheng"));
+	private void toggleProjection() {
+		var client = MinecraftClient.getInstance();
+		if (client.world == null || client.player == null) return;
+		if (editor == null || editor.scene == null) {
+			client.player.sendMessage(Text.translatable("message.zongheng.preview_first"), true);
+			return;
+		}
+		editor.projection = !editor.projection;
+		client.player.sendMessage(Text.translatable(editor.projection
+			? "message.zongheng.projection_on" : "message.zongheng.projection_off"), true);
 	}
 
 	static void send(Request request) {

@@ -40,6 +40,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 	private java.util.concurrent.CompletableFuture<Void> fixture;
 	private zongheng.modid.server.ClientCheckAtp strict;
 	private final ClientCheckWorkshop workshop=new ClientCheckWorkshop();
+	private ClientCheckShortcuts shortcuts;
 	private Draft baseline,changed;
 
 	ClientCheck(Function<MinecraftClient,Editor> open) {
@@ -93,10 +94,19 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 							+" "+editor.lastReply().view().plan().issues().stream().limit(4).toList());
 					}
 					Zongheng.LOGGER.info("纵横客户端测试 · 已收到服务端预览 {} 格",editor.scene.size());
+					if (Boolean.getBoolean("zongheng.test.shortcuts")) {
+						editor.close();
+						shortcuts = new ClientCheckShortcuts(mc);
+						step = 200;
+						return;
+					}
 					screenshot(mc,"plan");
 					click(15,33);
 					step=4;
 					wait=4;
+				}
+				case 200 -> {
+					if (shortcuts.tick(mc, editor)) passed(mc);
 				}
 				case 4 -> {
 					click(18+3*Math.min(47,(editor.mapW-10)/4),33);

@@ -7,17 +7,28 @@
 	"license": "CC0-1.0",
 	"icon": "assets/zongheng/icon.png",
 	"environment": "*",
-	"mixins": ["zongheng.mixins.json"],
+	"mixins": [
+		"zongheng.mixins.json",
+		{
+			"config": "zongheng.client.mixins.json",
+			"environment": "client"
+		}
+	],
 	"entrypoints": {
 		"main": [
 			"zongheng.modid.Zongheng"
 		],
 		"client": [
 			"zongheng.modid.client.ZonghengClient"
+		],
+		"modmenu": [
+			"zongheng.modid.client.ZonghengModMenu"
 		]
 	},
 	"suggests": {
-		"advanced_teleport": ">=1.2.0"
+		"advanced_teleport": ">=1.2.0",
+		"modmenu": "*",
+		"areas-hint": "*"
 	},
 	"depends": {
 		"fabricloader": ">=0.20.1",

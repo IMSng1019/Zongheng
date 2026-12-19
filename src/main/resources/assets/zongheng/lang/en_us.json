@@ -1,5 +1,18 @@
 {
 	"key.categories.zongheng": "Zongheng",
-	"key.zongheng.open": "Open route editor",
-	"key.zongheng.project": "Toggle construction projection"
+	"key.zongheng.shortcut": "Tap for planner, hold for projection",
+	"action.zongheng.open": "Zongheng · Open planner",
+	"action.zongheng.project": "Zongheng · Toggle projection",
+	"menu.zongheng.title": "Zongheng · Shortcut",
+	"menu.zongheng.tap": "Tap to open the route planner",
+	"menu.zongheng.hold": "Hold for 0.5 seconds to toggle the projection",
+	"menu.zongheng.binding": "Key  %s",
+	"menu.zongheng.listening": "Press a key or Esc",
+	"menu.zongheng.areas_hold": "Hold %s to open the Area Hints panel",
+	"menu.zongheng.areas_actions": "Choose Open planner or Toggle projection.",
+	"menu.zongheng.areas_settings": "Open Area Hints settings",
+	"message.zongheng.incompatible": "This server needs a compatible version of Zongheng",
+	"message.zongheng.preview_first": "Preview a route in the planner first",
+	"message.zongheng.projection_on": "Zongheng · Projection shown",
+	"message.zongheng.projection_off": "Zongheng · Projection hidden"
 }

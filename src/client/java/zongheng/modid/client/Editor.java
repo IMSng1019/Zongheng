@@ -512,7 +512,7 @@ final class Editor extends ToolScreen {
 		repairScene=new Blueprint(view,cells,true);
 		clip.reset();
 		projection=true;
-		toast("维修投影 · "+cells.size()+" 格，O 显隐，检查页可切回全线");
+		toast("维修投影 · "+cells.size()+" 格，点「投影」显隐，检查页可切回全线");
 	}
 
 	Draft draft() {
