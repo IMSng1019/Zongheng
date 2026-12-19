@@ -135,7 +135,7 @@ final class Span {
 			if (!dry || min < out.terrain.bottom() || max - min > 1) continue;
 			if (min >= end.getY() - 2 && max < end.getY()) {
 				if (bend && i < spanLength + 4) return false;
-				plan.suggest(p, first, i, bend);
+				plan.suggest(end, p, first, i, bend);
 				return true;
 			}
 			if (bend) continue;
@@ -143,7 +143,7 @@ final class Span {
 			boolean approach = ramp != null && -rise == ramp.steps.size() && i == ramp.length;
 			if (approach || slope != null && slope.piece.cuttable() && !slope.steps.isEmpty()
 					&& Math.abs(rise) * slope.pitch <= i && Math.abs(rise) < 10) {
-				plan.suggest(p.up(rise), first, i, false);
+				plan.suggest(end, p.up(rise), first, i, false);
 				return true;
 			}
 		}

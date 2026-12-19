@@ -70,14 +70,15 @@ final class AutoPanel {
 		return p == null ? "" : p.id()+"/"+p.version();
 	}
 
-	void overlay(MapCamera cam, RouteCanvas canvas) {
+	void overlay(MapCamera cam) {
 		if (!expanded || routes.isEmpty() || expired() || !basis.equals(screen.draft())) return;
 		var points = routes.get(selected).draft().points();
 		if (basis.points().equals(points)) return;
 		for (int i = 1; i < points.size(); i++) {
 			var a = points.get(i-1);
 			var b = points.get(i);
-			var turn = canvas.bend(a,b,false);
+			if (b.branchStart()) continue;
+			var turn = RouteCanvas.bend(a,b,false);
 			cam.line(screen.g,a.pos(),turn,2.5,0xffd5a7ff);
 			cam.line(screen.g,turn,b.pos(),2.5,0xffd5a7ff);
 		}

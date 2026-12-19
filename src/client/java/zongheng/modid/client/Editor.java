@@ -2,6 +2,7 @@ package zongheng.modid.client;
 
 import net.minecraft.util.math.BlockPos;
 import org.lwjgl.glfw.GLFW;
+import zongheng.modid.client.RouteTools.*;
 import zongheng.modid.Model.*;
 import zongheng.modid.template.Template;
 import zongheng.modid.template.Templates;
@@ -19,7 +20,7 @@ final class Editor extends ToolScreen {
 		Tab(String label) { this.label = label; }
 	}
 
-	private enum Drag { IDLE, HEIGHT, POINT, PAN, ROTATE, BOX }
+	private enum Drag { IDLE, HEIGHT, POINT, PAN, ROTATE, BOX, DRAW, RIGHT, MOVE }
 	final String dimension;
 	private final MapCamera cam = new MapCamera();
 	private final Map<String,List<Template>> sets = new LinkedHashMap<>(4,.75f,true);
@@ -30,9 +31,16 @@ final class Editor extends ToolScreen {
 	private int backupIn;
 	private final Clip clip=new Clip();
 	private final RouteCanvas canvas=new RouteCanvas(this,cam,edit,clip,sets);
+	private final RouteTools tools=new RouteTools(edit,cam,canvas,clip);
+	private boolean pen,branch,xFirst=true,moved;
+	private double pressX,pressY;
+	private Hit rightHit;
+	private Node rightNode;
+	private int quick=-1;
+	private Move move;
+	private String dragLabel="";
 	private final ElevationChart chart=new ElevationChart();
 	private final Strategies strategies=new Strategies();
-	private boolean chartDrag;
 	private Draft baseline, dragBase;
 	private View saved;
 	private Blueprint savedScene;
@@ -59,8 +67,6 @@ final class Editor extends ToolScreen {
 	private long compareRevision;
 	private boolean computingDiff;
 	private Drag drag = Drag.IDLE;
-	private double dragStart;
-	private int startY;
 	private BlockPos marker;
 	private Tab tab = Tab.ROUTE;
 	private Summary project;
@@ -86,7 +92,7 @@ final class Editor extends ToolScreen {
 	private final TeamPanel team=new TeamPanel(this);
 	private final BuildPlayback playback=new BuildPlayback();
 	private RouteDraft.Copy clipboard;
-	private boolean snapEnabled, boxTool, extendBox, localMode;
+	private boolean snapEnabled=true, boxTool, extendBox, localMode;
 	private double boxX, boxY;
 	private BlockPos snapped;
 	private Line reference;
@@ -117,7 +123,7 @@ final class Editor extends ToolScreen {
 		tab = next;
 		scroll = 0;
 		if (next==Tab.LISTING && browser.live()) refresh();
-		if (next!=Tab.ROUTE) boxTool=false;
+		if (next!=Tab.ROUTE) { boxTool=false; finishPen(); }
 	}
 
 	void perform(Request r) {
@@ -369,6 +375,7 @@ final class Editor extends ToolScreen {
 			savedScene=new Blueprint(saved);
 			project=info;
 			if (replace) {
+				finishPen();
 				edit.reset(project.draft());
 				marker=null;
 				backups.saved();
@@ -481,6 +488,7 @@ final class Editor extends ToolScreen {
 	void applyRoute(Draft data) { applyDraft(data); }
 
 	void applyDraft(Draft data) {
+		finishPen();
 		if (data.points().size()>256 || data.points().stream().anyMatch(p->!valid(p.pos()))) {
 			toast("路线超出控制点数量或本维度边界");
 			return;
@@ -535,7 +543,7 @@ final class Editor extends ToolScreen {
 	@Override
 	public void removed() {
 		super.removed();
-		if (drag!=Drag.IDLE) mouseReleased(0,0,0);
+		if (drag!=Drag.IDLE) mouseReleased(0,0,-1);
 		flush();
 	}
 
@@ -605,7 +613,9 @@ final class Editor extends ToolScreen {
 		Draft original=draft();
 		try {
 			action.run();
+			draft().validateBranches();
 		} catch (IllegalArgumentException bad) {
+			if (!draft().equals(original)) edit.load(original);
 			toast("输入无效 · "+bad.getMessage());
 			return;
 		}
@@ -613,6 +623,7 @@ final class Editor extends ToolScreen {
 	}
 
 	private void changed() {
+		quick=-1;
 		playback.stop();
 		previewError="";
 		portion=null;
@@ -641,6 +652,7 @@ final class Editor extends ToolScreen {
 
 	private void restoreHistory(boolean forward) {
 		if (drag!=Drag.IDLE || !editing() || !edit.restore(forward)) return;
+		branch=false;
 		marker=null;
 		changed();
 	}
@@ -652,12 +664,16 @@ final class Editor extends ToolScreen {
 	}
 
 	private void renameJunction(BlockPos pos) {
+		renameJunction(pos,false);
+	}
+
+	private void renameJunction(BlockPos pos,boolean force) {
 		int index = -1;
-		for (int i = 0; i < edit.points.size(); i++) if (edit.points.get(i).pos().equals(pos)) index = i;
+		for (int i = 0; i < edit.points.size(); i++) if (edit.points.get(i).pos().equals(pos)) { index=i; break; }
 		final int at = index;
-		String value = at < 0 ? edit.names.getOrDefault(pos.asLong(),"") : edit.points.get(at).junction().strip();
+		String value = edit.names.getOrDefault(pos.asLong(),at<0?"":edit.points.get(at).junction().strip());
 		input("路口名 · 自动生成直行、左转和右转牌", value, name -> change(() -> {
-			if (at >= 0) {
+			if (at>=0 && (force || !edit.points.get(at).junction().isEmpty())) {
 				Point point = edit.points.get(at);
 				edit.points.set(at, new Point(pos, false, point.xFirst(), name.isEmpty() ? " " : name));
 			}
@@ -833,7 +849,7 @@ final class Editor extends ToolScreen {
 		var target=cam.ground(x,y,layer());
 		if (!snapEnabled && !(moving && hasShiftDown())) return target;
 		if (reference!=null) {
-			var hit=canvas.snapReference(reference.path(),x,y);
+			var hit=canvas.snapReference(reference.path(),reference.pathBreaks(),x,y);
 			if (hit!=null) return hit;
 		}
 		var onLine=canvas.snapToRoute(moving ? dragView : view,x,y,moving);
@@ -869,7 +885,7 @@ final class Editor extends ToolScreen {
 		if (cam.blockScale() && shown!=null && shown.hover!=null)
 			return "方块 "+shown.hover.pos().toShortString()+" · "+shown.hover.state().getBlock().getName().getString();
 		var p=cam.ground(mx,my,layer());
-		if (cam.blockScale() && tab==Tab.ROUTE && editing() && drag==Drag.IDLE && !playback.active()) {
+		if (!pen && cam.blockScale() && tab==Tab.ROUTE && editing() && drag==Drag.IDLE && !playback.active() && !cam.orbit) {
 			if (snapEnabled) p=snappedPoint(mx,my,false);
 			if (clip.contains(p)) cam.cursor(g,p,Blueprint.EMPTY);
 		}
@@ -889,7 +905,8 @@ final class Editor extends ToolScreen {
 		if (showSurface) terrain.render(this,cam,clip);
 		boolean overlayGrid=cam.blockScale() && !cam.orbit && detailed && compare!=Compare.CHANGES;
 		if (!overlayGrid) cam.grid(g,layer());
-		hint = "左键增点或拖动 · 右键平移 · 滚轮缩放 · 3D 左拖旋转";
+		hint = pen?"左键落点 · Tab 切换折线 · L 定长 · Esc 收笔":
+			"拖轴或中心方块移动 · 左拖线横移 · 右键插点 · 右拖平移 · P 钢笔";
 		Blueprint shown=switch(compare) {
 			case BEFORE -> prior;
 			case CHANGES -> changes;
@@ -902,21 +919,63 @@ final class Editor extends ToolScreen {
 		g.getMatrices().translate(0,0,350);
 		if (overlayGrid) cam.grid(g,layer());
 		String location=cursorCaption(shown);
-		if (reference!=null && compare==Compare.CURRENT) canvas.reference(reference.path());
+		if (reference!=null && compare==Compare.CURRENT) canvas.reference(reference);
 		if (compare!=Compare.CURRENT) canvas.lines(view.before().points(), true,List.of());
 		if (compare!=Compare.BEFORE) canvas.lines(edit.points,false,
 			view==null || stale || localMode ? List.of() : view.plan().centers());
 		if (estimating) canvas.sketch();
-		if (tab==Tab.ROUTE && editing() && !localMode && !playback.active()) auto.overlay(cam,canvas);
+		if (tab==Tab.ROUTE && editing() && !localMode && !playback.active()) auto.overlay(cam);
 		canvas.handles(compare==Compare.BEFORE?view.before().points():edit.points,compare==Compare.BEFORE,
-			editing(),compare==Compare.CURRENT?junctions:Map.of());
+			compare==Compare.CURRENT?junctions:Map.of());
 		selectionOverlay();
+		String toolCaption="";
+		int toolColor=GOLD;
+		if (editing() && !modal() && !playback.active() && !chart.contains(mx,my)) {
+			if (pen && drag==Drag.IDLE && cam.inside(mx,my)) {
+				Stroke path=stroke(mx,my);
+				try {
+					edit.checkStroke(source(),branch,path.corner(),path.to(),this::valid);
+					tools.preview(this,path,true);
+					toolCaption=(branch?"支线 · ":"")+path.caption();
+				} catch (IllegalArgumentException blocked) {
+					tools.preview(this,path,false);
+					toolColor=RED;
+					toolCaption=blocked.getMessage();
+				}
+			} else if (drag==Drag.MOVE) {
+				toolCaption=dragLabel;
+				if (edit.selected>=0 && !move.segment() && move.base().points().size()==edit.points.size()) {
+					var p=edit.points.get(edit.selected).pos();
+					tools.gizmo(this,new Node(edit.selected,p,false),move.axis());
+				}
+				if (snapped!=null && edit.selected>=0) cam.line(g,snapped,edit.points.get(edit.selected).pos(),1,Blueprint.EMPTY);
+			} else if (drag==Drag.IDLE && cam.orbit && !pen && edit.size()<=1 && !boxTool && quick<0) {
+				var node=tools.active(mx,my);
+				Axis axis=node==null?null:tools.pickAxis(node,mx,my);
+				if (node!=null) tools.gizmo(this,node,axis);
+				if (axis!=null) {
+					boolean fixed=!node.bend() && (edit.shared(node.index()) || edit.points.get(node.index()).station()
+						|| !edit.points.get(node.index()).junction().isEmpty() || junctions.containsKey(node.pos()));
+					toolCaption=(fixed?"已锁定":axis==Axis.PLANE?"水平移动":"沿 "+axis+" 轴移动")+" · "+node.pos().toShortString();
+				} else if (tab==Tab.ROUTE && cam.inside(mx,my) && my>HEADER+42) {
+					var hit=tools.pick(view,mx,my,layer(),false);
+					if (hit!=null) {
+						tools.highlight(this,hit);
+						int run=Math.abs(hit.to().getX()-hit.from().getX())+Math.abs(hit.to().getZ()-hit.from().getZ());
+						toolCaption=run+" 格 · 沿 "+hit.normal()+(tools.betweenCuts(hit)?" 绕行":" 横移")+" · 右键插点";
+					} else if (cam.blockScale()) {
+						var cursor=cam.ground(mx,my,layer());
+						if (clip.contains(cursor)) cam.cursor(g,cursor,Blueprint.EMPTY);
+					}
+				}
+			}
+		}
 		if (marker!=null && clip.contains(marker)) {
 			if (cam.blockScale()) cam.frame(g,marker,marker,true,RED);
 			else g.drawBorder(cam.px(marker)-8,cam.py(marker)-8,17,17,RED);
 		}
 		if (edit.points.isEmpty()) {
-			g.drawCenteredTextWithShadow(textRenderer, "点击地图设置起点", mapW/2, HEADER+mapH/2-6, WHITE);
+			g.drawCenteredTextWithShadow(textRenderer, cam.orbit&&!pen?"点「钢笔」或按 P 开始绘制":"点击地图设置起点", mapW/2, HEADER+mapH/2-6, WHITE);
 		}
 		if (client.player != null) {
 			var p = client.player.getBlockPos();
@@ -931,9 +990,10 @@ final class Editor extends ToolScreen {
 		if (estimating) caption=(localMode?"选段":"全线")+"试算中 · 灰色为旧方案";
 		if (drag==Drag.POINT || drag==Drag.HEIGHT) caption=location;
 		if (!previewError.isEmpty()) caption="未能预览 · "+previewError;
+		if (!toolCaption.isEmpty()) caption=toolCaption;
 		if (compare!=Compare.CURRENT) caption=compare==Compare.BEFORE ? "查看 "+previousName()+" · "+target() : "绿新增 · 红撤出 · 黄替换";
 		g.fill(0,y,mapW,y+15,0xbd0b1418);
-		text(shorten(caption,mapW-44), 5,y+4,MUTED);
+		text(shorten(caption,mapW-10), 5,y+4,toolCaption.isEmpty()?MUTED:toolColor);
 		text("北", (int)cam.sx(cam.x,cam.z-13/cam.zoom)-mapW/2+mapW-22,
 			(int)cam.sy(cam.x,cam.y,cam.z-13/cam.zoom)-HEADER-mapH/2+HEADER+40,GOLD);
 		g.disableScissor();
@@ -946,8 +1006,17 @@ final class Editor extends ToolScreen {
 		if (compare!=Compare.CURRENT) button(4,HEADER+24,68,"返回当前版",true,()->compare(Compare.CURRENT));
 		else if (localMode) button(4,HEADER+24,68,"返回全线",true,this::clearWindow);
 		else if (playback.active()) button(4,HEADER+24,68,"结束预演",true,playback::stop);
+		else if (tab==Tab.ROUTE && editing()) {
+			button(4,HEADER+24,b,"选择",!pen&&!boxTool,()->{ finishPen(); boxTool=false; });
+			button(5+b,HEADER+24,b,pen?"收笔":"钢笔",pen,()->{ if (pen) finishPen(); else startPen(false); });
+			button(6+2*b,HEADER+24,b,"吸附",snapEnabled,()->snapEnabled=!snapEnabled);
+			if (pen) button(7+3*b,HEADER+24,b,xFirst?"先 X":"先 Z",false,()->xFirst=!xFirst);
+			else if (edit.selected>=0 && !edit.segment && edit.size()==1)
+				button(7+3*b,HEADER+24,b,"画支线",false,()->startPen(true));
+		}
 		text(shorten(edit.route + (dirty ? " *" : ""), mapW-55),52,8,WHITE);
 		if (compare==Compare.CURRENT && chart.open) chart.draw(this,edit,view);
+		pointMenu();
 		int step = (sideW-8)/3;
 		for (Tab t : Tab.values()) {
 			int i = t.ordinal();
@@ -1003,10 +1072,187 @@ final class Editor extends ToolScreen {
 
 	private void fitSelected() {
 		if (edit.selected<0 || edit.points.size()<2) { fit(); return; }
-		int n=Math.min(edit.selected,edit.points.size()-2);
+		int n=edit.leg();
 		var a=edit.points.get(n).pos(); var b=edit.points.get(n+1).pos();
 		clip.reset();
 		cam.fit(List.of(a.add(-4,-4,-4),a.add(4,4,4),b.add(-4,-4,-4),b.add(4,4,4)));
+	}
+
+	private void finishPen() {
+		pen=branch=false;
+		quick=-1;
+	}
+
+	private void startPen(boolean fork) {
+		if (!editing()) return;
+		if (fork && (edit.selected<0 || edit.points.size()<2 || edit.points.get(edit.selected).station())) {
+			toast("请先选择一个非车站控制点");
+			return;
+		}
+		if (!fork && (edit.selected<0 || !edit.end(edit.selected))) edit.select(edit.points.size()-1,false);
+		else edit.select(edit.selected,false);
+		quick=-1;
+		boxTool=false;
+		pen=true;
+		branch=fork;
+		xFirst=true;
+	}
+
+	private int source() {
+		if (edit.selected>=0 && (branch || edit.end(edit.selected))) return edit.selected;
+		return edit.points.size()-1;
+	}
+
+	private Stroke stroke(double x,double y) {
+		return tools.stroke(x,y,source(),layer(),snapEnabled,xFirst,reference,view);
+	}
+
+	private void drawStroke(Stroke stroke) {
+		if (stroke.to().equals(stroke.source())) { toast("请沿水平轴移动后再落点"); return; }
+		int origin=source();
+		change(()->{
+			edit.drawSnapped(origin,branch,stroke.corner(),stroke.to(),stroke.targetLeg(),this::valid);
+			branch=false;
+			xFirst=true;
+		});
+	}
+
+	private void lengthInput() {
+		if (source()<0 || !cam.inside(mx,my)) { toast("先放置起点，再将鼠标移到目标方向"); return; }
+		Stroke path=stroke(mx,my);
+		BlockPos a=path.source(), b=path.corner()==null?path.to():path.corner();
+		if (a.equals(b)) { toast("请先指向绘制方向"); return; }
+		input("直线长度 · 按当前指向绘制",Integer.toString(a.getManhattanDistance(b)),s->{
+			int n=Integer.parseInt(s);
+			if (n<=0 || n>32000) throw new IllegalArgumentException("长度须为 1 至 32000");
+			var to=a.add(n*Integer.signum(b.getX()-a.getX()),0,n*Integer.signum(b.getZ()-a.getZ()));
+			drawStroke(new Stroke(a,null,to,-1,null,""));
+		});
+	}
+
+	private void station(int index) {
+		int i=edit.owner(index);
+		Point p=edit.points.get(i);
+		if (!p.station() && (edit.shared(i) || junctions.containsKey(p.pos()) || !p.junction().isEmpty())) {
+			toast("路口不能同时设站");
+			return;
+		}
+		change(()->edit.points.set(i,new Point(p.pos(),!p.station(),p.xFirst(),"")));
+	}
+
+	private void insertHere(Node node,Hit hit) {
+		if (node==null && hit==null) return;
+		finishPen();
+		tab(Tab.ROUTE);
+		if (node!=null && !node.bend()) edit.select(edit.owner(node.index()),false);
+		else {
+			if (node==null && !hit.insertable()) { toast("请等待坡道中心线返回，再选择实际高度插点"); return; }
+			int i=node==null?hit.leg():node.index();
+			BlockPos p=node==null?hit.pos():node.pos();
+			if (p.equals(edit.points.get(i).pos())) edit.select(i,false);
+			else if (p.equals(edit.points.get(i+1).pos())) edit.select(i+1,false);
+			else if (!add(p,i+1)) return;
+		}
+		quick=edit.selected;
+	}
+
+	private void pointMenu() {
+		if (quick<0 || quick>=edit.points.size() || quick!=edit.selected || drag!=Drag.IDLE || !editing() || tab!=Tab.ROUTE) return;
+		int i=quick;
+		Point p=edit.points.get(i);
+		int n=edit.gauge==0?3:2;
+		int w=Math.min(51,(mapW-8)/n);
+		int x=Math.max(3,Math.min(mapW-n*w-3,cam.px(p.pos())-w));
+		int y=cam.py(p.pos())-33;
+		if (y<HEADER+44) y+=48;
+		y=Math.max(HEADER+44,y);
+		button(x,y,w-1,p.station()?"撤站":"设站",false,()->station(i));
+		button(x+w,y,w-1,"画支线",true,()->startPen(true));
+		if (n==3) button(x+w*2,y,w-1,"路口",false,()->renameJunction(p.pos(),!edit.shared(i)));
+	}
+
+	private void beginMove(Node node,Axis axis,Hit line,boolean detour) {
+		RouteDraft work=new RouteDraft();
+		work.load(draft());
+		int i=line==null?node.index():line.leg();
+		BlockPos elbow=RouteTools.elbow(edit.points,i);
+		if (line!=null ? elbow!=null : node.bend()) {
+			if (work.points.size()>=256) { toast("自动拐点转为控制点将超过 256 点"); return; }
+			work.insert(elbow,i+1);
+			if (line==null || line.second()) i++;
+		}
+		int original=line==null?node.index():line.leg();
+		edit.select(original,line!=null);
+		checkpoint();
+		move=new Move(work.snapshot(),i,original,axis,line!=null,detour?i+1:-1,locks());
+		drag=Drag.MOVE;
+		dragLabel="";
+	}
+
+	private Set<BlockPos> locks() {
+		var fixed=new HashSet<>(junctions.keySet());
+		if (view!=null) fixed.addAll(view.plan().junctions());
+		for (var key:edit.names.keySet()) fixed.add(BlockPos.fromLong(key));
+		return fixed;
+	}
+
+	private void dragGeometry(double x,double y) {
+		var base=move.base();
+		int i=move.index();
+		var origin=base.points().get(i).pos();
+		BlockPos delta=tools.displacement(move.axis(),x-pressX,y-pressY);
+		snapped=null;
+		if ((snapEnabled || hasShiftDown()) && !delta.equals(BlockPos.ORIGIN)) {
+			var next=origin.add(delta);
+			for (Axis a:move.axis()==Axis.PLANE?List.of(Axis.X,Axis.Z):List.of(move.axis())) {
+				if (RouteTools.component(delta,a)==0) continue;
+				var guide=tools.align(base.points(),origin,next,a);
+				if (guide!=null) {
+					next=RouteTools.aligned(next,guide,a);
+					snapped=guide;
+				}
+			}
+			delta=next.subtract(origin);
+		}
+		try {
+			var next=move.apply(delta,this::valid);
+			int index=move.indexAfter(next);
+			var offset=next.points().get(index).pos().subtract(origin);
+			if (!offset.equals(delta)) snapped=null;
+			dragLabel=(move.detour()?"绕行":move.segment()?"横移":"移动")+" "+offset.toShortString()+" · "+origin.add(offset).toShortString();
+			if (offset.equals(BlockPos.ORIGIN)) next=dragBase;
+			if (!next.equals(draft())) {
+				edit.load(next);
+				edit.select(next==dragBase?move.original():index,move.segment());
+				changed();
+			}
+		} catch (IllegalArgumentException bad) {
+			if (!dragBase.equals(draft())) {
+				edit.load(dragBase);
+				edit.select(move.original(),move.segment());
+				changed();
+			}
+			dragLabel=bad.getMessage();
+			snapped=null;
+		}
+	}
+
+	private void shiftSegment(int leg,int last,boolean detour) {
+		var p=edit.points.get(leg).pos();
+		var b=edit.points.get(leg+1).pos();
+		if ((p.getX()==b.getX())==(p.getZ()==b.getZ())) { toast("请先选一段直线"); return; }
+		var axis=p.getX()==b.getX()?Axis.X:Axis.Z;
+		input((detour?"局部绕行":"横移直线")+" · 沿 "+axis+" 偏移格数，可为负数","",s->change(()->{
+			int n=Integer.parseInt(s);
+			if (Math.abs((long)n)>32000) throw new IllegalArgumentException("偏移过大");
+			BlockPos delta=RouteTools.vector(axis,n);
+			var operation=new Move(draft(),leg,leg,axis,true,detour?last:-1,locks());
+			var next=operation.apply(delta,this::valid);
+			int index=operation.indexAfter(next);
+			if (!next.points().get(index).pos().equals(p.add(delta))) throw new IllegalArgumentException("将越过相邻拐点");
+			edit.load(next);
+			edit.select(index,true);
+		}));
 	}
 
 	private void pressPoint(int i) {
@@ -1016,8 +1262,14 @@ final class Editor extends ToolScreen {
 
 	@Override
 	public boolean mouseClicked(double x,double y,int button) {
+		if (drag!=Drag.IDLE) return true;
 		if (super.mouseClicked(x,y,button)) return true;
+		pressX=x;
+		pressY=y;
+		moved=false;
+		quick=-1;
 		if (compare==Compare.CURRENT && chart.open && chart.contains(x,y)) {
+			finishPen();
 			if (button!=0) { chart.reset(); return true; }
 			if (hasShiftDown() && editing() && view!=null && !view.plan().centers().isEmpty()) {
 				var path=view.plan().centers();
@@ -1033,7 +1285,6 @@ final class Editor extends ToolScreen {
 				locate(edit.points.get(i).pos());
 				if(editing()) {
 					checkpoint();
-					chartDrag=true;
 					drag=Drag.HEIGHT;
 				}
 			}
@@ -1042,6 +1293,12 @@ final class Editor extends ToolScreen {
 		if (!cam.inside(x,y)) return false;
 		if ((button==2 || compare!=Compare.CURRENT && button==0) && inspectCell(x,y)) return true;
 		if (button!=0) {
+			if (button==1 && editing() && tab==Tab.ROUTE && !playback.active()) {
+				rightNode=tools.nearest(x,y,null);
+				rightHit=tools.pick(view,x,y,layer(),false);
+				drag=Drag.RIGHT;
+				return true;
+			}
 			drag = Drag.PAN;
 			return true;
 		}
@@ -1050,6 +1307,7 @@ final class Editor extends ToolScreen {
 			return true;
 		}
 		if (boxTool || hasControlDown() && hasShiftDown()) {
+			finishPen();
 			extendBox=hasControlDown() && boxTool;
 			boxTool=false;
 			boxX=x;
@@ -1057,12 +1315,18 @@ final class Editor extends ToolScreen {
 			drag=Drag.BOX;
 			return true;
 		}
-		if (editing() && cam.orbit && edit.selected>=0 && canvas.hit(x,y,edit.points.get(edit.selected).pos(),-23)) {
-			checkpoint();
-			drag = Drag.HEIGHT;
-			dragStart = y;
-			startY = layer();
+		if (editing() && tab==Tab.ROUTE && pen && !playback.active()) {
+			drag=Drag.DRAW;
 			return true;
+		}
+		if (editing() && cam.orbit && edit.size()<=1 && !hasControlDown() && !hasShiftDown() && !hasAltDown()) {
+			var node=tools.active(x,y);
+			var axis=node==null?null:tools.pickAxis(node,x,y);
+			if (axis!=null) {
+				tab(Tab.ROUTE);
+				beginMove(node,axis,null,false);
+				return true;
+			}
 		}
 		List<Integer> pointHits=new ArrayList<>();
 		for (int i=0;i<edit.points.size();i++) if(clip.contains(edit.points.get(i).pos()) && canvas.hit(x,y,edit.points.get(i).pos(),0)) pointHits.add(i);
@@ -1074,6 +1338,10 @@ final class Editor extends ToolScreen {
 			if(pointHits.size()>1) toast("已选 Y "+layer()+" · Alt 单击轮换重叠点");
 			tab(Tab.ROUTE);
 			if (editing()) {
+				if (cam.orbit && edit.size()==1) {
+					beginMove(new Node(index,edit.points.get(index).pos(),false),Axis.PLANE,null,false);
+					return true;
+				}
 				checkpoint();
 				drag=Drag.POINT;
 			}
@@ -1088,7 +1356,7 @@ final class Editor extends ToolScreen {
 			renameJunction(p);
 			return true;
 		}
-		var candidates=snappable(x,y);
+		List<RouteCanvas.Snap> candidates=hasShiftDown() || hasAltDown() || !editing()?snappable(x,y):List.of();
 		if(!candidates.isEmpty() && (hasShiftDown() || hasAltDown())) {
 			var snap=candidates.get(pickIndex(x,y,candidates.size()));
 			if(hasShiftDown() && editing()) {
@@ -1102,9 +1370,25 @@ final class Editor extends ToolScreen {
 			tab(Tab.ROUTE);
 			return true;
 		}
+		if (editing() && !hasShiftDown() && !hasAltDown()) {
+			if (!cam.orbit) {
+				var node=tools.nearest(x,y,null);
+				if (node!=null && node.bend()) {
+					if (add(node.pos(),node.index()+1)) drag=Drag.POINT;
+					return true;
+				}
+			}
+			Hit hit=tools.pick(view,x,y,layer(),false);
+			if (hit!=null) {
+				tab(Tab.ROUTE);
+				beginMove(null,hit.normal(),hit,tools.betweenCuts(hit));
+				return true;
+			}
+		}
 		for (int i=0; i+1<edit.points.size(); i++) {
+			if (edit.end(i)) continue;
 			Point a=edit.points.get(i),b=edit.points.get(i+1);
-			var turn=canvas.bend(a,b,false);
+			var turn=RouteCanvas.bend(a,b,false);
 			if (clip.contains(turn) && canvas.hit(x,y,turn,0) && editing() && a.pos().getX()!=b.pos().getX() && a.pos().getZ()!=b.pos().getZ()) {
 				if (add(turn,i+1)) drag=Drag.POINT;
 				return true;
@@ -1123,7 +1407,7 @@ final class Editor extends ToolScreen {
 			tab(Tab.ROUTE);
 			return true;
 		}
-		if (snapEnabled && reference!=null && editing() && tab==Tab.ROUTE && canvas.snapReference(reference.path(),x,y)!=null) {
+		if (snapEnabled && reference!=null && editing() && tab==Tab.ROUTE && canvas.snapReference(reference.path(),reference.pathBreaks(),x,y)!=null) {
 			add(snappedPoint(x,y,false),edit.points.size());
 			return true;
 		}
@@ -1135,6 +1419,8 @@ final class Editor extends ToolScreen {
 
 	@Override
 	public boolean mouseReleased(double x,double y,int button) {
+		Drag action=drag;
+		if (button>=0 && (action==Drag.RIGHT && button!=1 || (action==Drag.DRAW || action==Drag.MOVE) && button!=0)) return true;
 		if (drag==Drag.BOX) {
 			canvas.selectBox(boxX,boxY,x,y,extendBox);
 			tab(Tab.ROUTE);
@@ -1144,14 +1430,30 @@ final class Editor extends ToolScreen {
 		dragView=null;
 		snapped=null;
 		dragBase=null;
-		chartDrag=false;
 		drag=Drag.IDLE;
+		move=null;
+		if (!moved && Math.hypot(x-pressX,y-pressY)<3 && editing()) {
+			if (action==Drag.RIGHT && button==1) insertHere(rightNode,rightHit);
+			if (action==Drag.DRAW && pen && button==0) drawStroke(stroke(pressX,pressY));
+		}
+		rightNode=null;
+		rightHit=null;
 		return true;
 	}
 
 	@Override
 	public boolean mouseDragged(double x,double y,int button,double dx,double dy) {
+		if (!moved && (drag==Drag.RIGHT || drag==Drag.DRAW || drag==Drag.MOVE)) {
+			double threshold=drag==Drag.MOVE?Math.min(2,Math.max(.3,cam.zoom*.35)):3;
+			if (Math.hypot(x-pressX,y-pressY)<threshold) return true;
+			dx=x-pressX;
+			dy=y-pressY;
+			moved=true;
+		}
 		switch (drag) {
+			case DRAW -> { if (cam.orbit) cam.rotate(dx,dy); else cam.pan(dx,dy); }
+			case RIGHT -> cam.pan(dx,dy);
+			case MOVE -> { if (editing()) dragGeometry(x,y); }
 			case BOX -> { return true; }
 			case ROTATE -> cam.rotate(dx,dy);
 			case PAN -> cam.pan(dx,dy);
@@ -1168,7 +1470,7 @@ final class Editor extends ToolScreen {
 				}
 			}
 			case HEIGHT -> {
-				int next=chartDrag ? chart.heightAt(y) : startY+(int)Math.round((dragStart-y)/cam.pixelsPerHeight());
+				int next=chart.heightAt(y);
 				if (next==layer()) return true;
 				try {
 					height(Math.max(client.world.getBottomY(),Math.min(client.world.getTopY()-1,next)));
@@ -1182,6 +1484,7 @@ final class Editor extends ToolScreen {
 
 	@Override
 	public boolean mouseScrolled(double x,double y,double h,double v) {
+		if (drag!=Drag.IDLE) return true;
 		if (!super.mouseScrolled(x,y,h,v)) {
 			if (compare==Compare.CURRENT && chart.contains(x,y)) chart.zoom(x,v);
 			else cam.wheel(x,y,v);
@@ -1191,7 +1494,24 @@ final class Editor extends ToolScreen {
 
 	@Override
 	public boolean keyPressed(int key,int scan,int mods) {
+		if (!modal() && key==GLFW.GLFW_KEY_ESCAPE) {
+			if (drag!=Drag.IDLE) {
+				if (dragBase!=null && !dragBase.equals(draft())) { edit.load(dragBase); changed(); }
+				dragBase=null;
+				drag=Drag.IDLE;
+				mouseReleased(0,0,-1);
+				return true;
+			}
+			if (pen || quick>=0 || boxTool) { finishPen(); boxTool=false; return true; }
+		}
 		if (!modal() && drag==Drag.IDLE) {
+			if (key==GLFW.GLFW_KEY_P && editing() && tab==Tab.ROUTE) {
+				if (pen) finishPen(); else startPen(false);
+				return true;
+			}
+			if (pen && key==GLFW.GLFW_KEY_TAB) { xFirst=!xFirst; return true; }
+			if (pen && key==GLFW.GLFW_KEY_L) { lengthInput(); return true; }
+			if (pen && key==GLFW.GLFW_KEY_ENTER) { finishPen(); return true; }
 			if (key==GLFW.GLFW_KEY_C && hasControlDown()) { copy(); return true; }
 			if (key==GLFW.GLFW_KEY_V && hasControlDown()) {
 				if (!cam.inside(mx,my)) toast("请将指针移到地图上的粘贴起点");
@@ -1217,13 +1537,25 @@ final class Editor extends ToolScreen {
 			toast("请先取得完整路线预览");
 			return;
 		}
-		int leg=Math.max(0,edit.leg()),distance=0;
-		for (int i=0;i<leg;i++) distance+=RouteDraft.length(edit.points.get(i),edit.points.get(i+1));
+		int distance=zongheng.modid.Model.centerOffset(edit.points,Math.max(0,edit.leg()));
+		int end=view.plan().centers().size();
+		for (int start:view.info().draft().centerBreaks()) if (start>distance) end=Math.min(end,start);
+		if (end-distance<2) { toast("此段没有完整中心线"); return; }
 		client.setScreen(new RidePreview(this,view,scene,distance));
 	}
 
 	private void routeTab() {
 		pair(chart.open?"收起纵断面":"纵断面",()->chart.open=!chart.open,"只看选段",this::fitSelected);
+		if (editing() && pen) {
+			label(branch?"钢笔 · 新支线":"钢笔 · 沿 X / Z 绘制",GOLD);
+			pair("收笔",this::finishPen,xFirst?"折线先 X":"折线先 Z",()->xFirst=!xFirst);
+			paragraph("单击落点，吸附同层目标可转弯。Tab 换向，指向目标按 L 定长。",MUTED);
+		} else if (editing() && edit.selected>=0) {
+			int i=edit.selected;
+			if (edit.segment) pair("精确横移",()->shiftSegment(i,i+1,false),"局部绕行",()->shiftSegment(i,i+1,true));
+			else if (edit.size()==1 && draft().branched()) row("选中所在主线或支线",()->edit.selectBranch(i));
+			else if (edit.size()>1 && edit.continuous()) row("选段局部绕行",()->shiftSegment(edit.first(),edit.last(),true));
+		}
 		if (playback.active()) playback.rows(this);
 		else pair("第一人称",this::ride,"施工预演",this::startPlayback);
 		if (editing()) auto.draw(draft());
@@ -1236,7 +1568,7 @@ final class Editor extends ToolScreen {
 		label(edit.points.size()+" 个控制点 · "+(dirty ? "未保存" : stage()), GOLD);
 		if (editing()) {
 			pair("撤销",this::back,"重做",()->restoreHistory(true));
-			pair(boxTool?"取消框选":"框选",()->{ boxTool=!boxTool; if (boxTool) toast("在地图上按住左键拖出矩形"); },
+			pair(boxTool?"取消框选":"框选",()->{ finishPen(); boxTool=!boxTool; if (boxTool) toast("在地图上按住左键拖出矩形"); },
 				snapEnabled?"吸附 · 开":"吸附 · 关",()->snapEnabled=!snapEnabled);
 			pair("参考线路",this::openMap,clip.cutaway()?"退出透视":"地下透视",this::toggleCutaway);
 			if (!localMode && edit.leg()>=0) row("局部重算 · 仅核算选段",this::calculateWindow);
@@ -1250,7 +1582,7 @@ final class Editor extends ToolScreen {
 				edit.gauge = edit.gauge==0 ? 5 : edit.gauge==5 ? 7 : 0;
 				edit.choices.clear();
 				edit.names.clear();
-				edit.points.replaceAll(p -> new Point(p.pos(),p.station(),p.xFirst(),""));
+				edit.points.replaceAll(p -> new Point(p.pos(),p.station(),p.xFirst(),"",p.branchStart()));
 			}));
 			pair("精确加点",() -> input("追加控制点 · X Y Z",client.player.getBlockPos().toShortString(),
 				s -> add(parse(s),edit.points.size())), "脚下加点",() -> add(client.player.getBlockPos(),edit.points.size()));
@@ -1267,17 +1599,16 @@ final class Editor extends ToolScreen {
 					s -> change(() -> edit.move(i,parse(s),this::valid))), edit.segment ? "整段高度" : "设置 Y",() -> input("高度 Y",String.valueOf(layer()),
 					s -> change(() -> height(Integer.parseInt(s)))));
 				if (i+1<edit.points.size() || i>0) {
-					int n=i+1<edit.points.size() ? i : i-1;
+					int n=edit.leg();
 					Point a=edit.points.get(n);
 					row("第 "+(n+1)+" 段 · 先沿 "+(a.xFirst() ? "X" : "Z"),() -> change(() ->
-						edit.points.set(n,new Point(a.pos(),a.station(),!a.xFirst(),a.junction()))));
+						edit.points.set(n,new Point(a.pos(),a.station(),!a.xFirst(),a.junction(),a.branchStart()))));
 				}
-				pair(p.station() ? "移除车站" : "设为车站", () -> change(() -> {
-					edit.points.set(i,new Point(p.pos(),!p.station(),p.xFirst(),""));
-					edit.names.remove(p.pos().asLong());
-				}), "删除点",this::delete);
+				pair(p.station() ? "移除车站" : "设为车站",()->station(i),"删除点",this::delete);
 				if (edit.gauge==0) {
-					row(p.junction().isEmpty() ? "设为红石路口" : "路口 · " + p.junction(),() -> renameJunction(p.pos()));
+					boolean connected=edit.shared(i) || junctions.containsKey(p.pos());
+					String title=connected?"命名路口":p.junction().isEmpty()?"设为红石路口":"路口 · "+p.junction();
+					row(title,()->renameJunction(p.pos(),!connected));
 					if (!p.junction().isEmpty()) {
 						for (String suffix : List.of("直行","左转","右转")) label(p.junction().strip()+suffix+" × 8",MUTED);
 						row("移除路口",() -> change(() -> {
@@ -1290,7 +1621,7 @@ final class Editor extends ToolScreen {
 			row("管理 · 保存与送审",true,() -> tab(Tab.WORK));
 		}
 		row("定位玩家",() -> locate(client.player.getBlockPos()));
-		paragraph("Ctrl 点选或拖空白处加选，Ctrl+Shift 框选。Ctrl+C 复制连续路段，Ctrl+V 从指针位置续接。Shift 单击插点或拖动吸附。3D 黄柄调高。",MUTED);
+		paragraph("P 钢笔，右键插点或设站。拖动 XYZ 箭头沿轴移动，中心方块在水平面移动。直线上插两点再拖中间段绕行。Ctrl 多选，Ctrl+Shift 框选。",MUTED);
 		if (pagedSelection!=edit.selected) {
 			pagedSelection=edit.selected;
 			if (pagedSelection>=0) pages.put("控制点",pagedSelection/12);
@@ -1299,7 +1630,8 @@ final class Editor extends ToolScreen {
 		for (int i=start;i<Math.min(start+12,edit.points.size());i++) {
 			final int n=i;
 			Point p=edit.points.get(i);
-			row((i+1)+(p.station() ? " 站 " : " · ")+p.pos().toShortString(),edit.includes(i),() -> {
+			row((i+1)+(p.branchStart()?" 支线起点 ":p.station() ? " 站 " : " · ")+p.pos().toShortString(),edit.includes(i),() -> {
+				finishPen();
 				if (hasControlDown()) { edit.toggle(n); return; }
 				locate(p.pos()); edit.select(n,false); scroll=0;
 			});
@@ -1479,6 +1811,7 @@ final class Editor extends ToolScreen {
 	}
 
 	void newProject() {
+		finishPen();
 		browser.exitArchive();
 		boxTool=false;
 		backups.saved();
@@ -1504,6 +1837,7 @@ final class Editor extends ToolScreen {
 	}
 
 	void recover(LocalDrafts.Copy copy) {
+		finishPen();
 		backups.resume(copy);
 		edit.reset(copy.draft());
 		changed();

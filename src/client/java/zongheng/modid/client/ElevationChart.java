@@ -35,6 +35,13 @@ final class ElevationChart {
 		for (int i=1;i<offsets.length;i++) if (distance>offsets[i-1] && distance<offsets[i]) return i-1;
 		return -1;
 	}
+
+	// Each branch adds a sample at its anchor, but no travel from the preceding
+	// terminal. Keep sample indices intact for hit testing and profile zoom.
+	private static long mileage(long index,NavigableSet<Long> starts) {
+		return index-starts.headSet(index,true).size();
+	}
+
 	private final MapCamera pen=new MapCamera();
 	private Plan last;
 	private final Set<Long> tunnel=new HashSet<>(),bridges=new HashSet<>(),station=new HashSet<>(),errors=new HashSet<>();
@@ -101,6 +108,7 @@ final class ElevationChart {
 		index(plan);
 		List<BlockPos> route=plan==null ? List.of() : plan.centers();
 		long distance=0;
+		var starts=new TreeSet<Long>();
 		offsets=new long[count];
 		low=high=points.get(0).pos().getY();
 		for (int i=0;i<count;i++) {
@@ -108,7 +116,8 @@ final class ElevationChart {
 			low=Math.min(low,p.getY());
 			high=Math.max(high,p.getY());
 			if (i>0) {
-				distance+=RouteDraft.length(points.get(i-1),points.get(i));
+				if (points.get(i).branchStart()) starts.add(++distance);
+				else distance+=RouteDraft.length(points.get(i-1),points.get(i));
 			}
 			offsets[i]=distance;
 		}
@@ -121,14 +130,18 @@ final class ElevationChart {
 			s.text(Integer.toString(y),6,py-4,MUTED);
 			g.fill(left,py,right,py+1,0x554d777c);
 		}
-		s.text(s.shorten("纵断面 · "+Math.round(start*distance)+"–"+Math.round((start+span)*distance)+" 格  "+
+		long from=mileage(Math.round(start*distance),starts),to=mileage(Math.round((start+span)*distance),starts);
+		s.text(s.shorten("纵断面 · "+from+"–"+to+" 格  "+
 			(route.isEmpty()?"试算":"青线路  金桥  紫隧  绿站"),s.mapW-16),9,top-13,WHITE);
 		g.enableScissor(left-3,top-4,right+4,bottom+4);
 		var world=MinecraftClient.getInstance().world;
 		if (!route.isEmpty()) {
-			int lastY=-1;
+			int lastY=-1,prior=0;
 			for (int x=left;x<=right;x++) {
 				int n=distanceAt(x,route.size());
+				Long split=starts.floor((long)n);
+				if (split!=null && split>prior) lastY=-1;
+				prior=n;
 				BlockPos p=route.get(n);
 				int y=lineY(p.getY());
 				long key=column(p);
@@ -144,22 +157,26 @@ final class ElevationChart {
 				if (x==s.mx && contains(x,s.my)) {
 					g.fill(x,top,x+1,bottom,WHITE);
 					int begin=Math.max(0,n-4),end=Math.min(route.size()-1,n+4);
+					if (split!=null) begin=Math.max(begin,split.intValue());
+					Long next=starts.higher((long)n);
+					if (next!=null && next<=end) end=next.intValue()-1;
 					int rise=route.get(end).getY()-route.get(begin).getY();
-					s.hint=n+" 格 · "+p.toShortString()+" · 坡度 "+Math.round(100.0*rise/Math.max(1,end-begin))+
+					s.hint=mileage(n,starts)+" 格 · "+p.toShortString()+" · 坡度 "+Math.round(100.0*rise/Math.max(1,end-begin))+
 						"% · 滚轮缩放，右键复位，Shift 插点";
 				}
 				lastY=y;
 			}
-		} else for (int i=1;i<count;i++)
+		} else for (int i=1;i<count;i++) if (!points.get(i).branchStart())
 			pen.line(g,xs[i-1],lineY(points.get(i-1).pos().getY()),xs[i],lineY(points.get(i).pos().getY()),2,TEAL);
 		for (int i=0;i<count;i++) {
 			var p=points.get(i);
 			int x=xs[i],y=lineY(p.pos().getY());
+			if (p.branchStart()) g.fill(x,top,x+1,bottom,GOLD);
 			g.fill(x-3,y-3,x+4,y+4,INK);
 			g.fill(x-2,y-2,x+3,y+3,draft.includes(i) ? GOLD : p.station() ? Blueprint.KEEP : WHITE);
 		}
 		g.disableScissor();
 		if (selected>=0 && selected<count)
-			s.text("点 "+(selected+1)+" · "+offsets[selected]+" 格 · Y "+points.get(selected).pos().getY(),left,bottom+3,GOLD);
+			s.text("点 "+(selected+1)+" · "+mileage(offsets[selected],starts)+" 格 · Y "+points.get(selected).pos().getY(),left,bottom+3,GOLD);
 	}
 }

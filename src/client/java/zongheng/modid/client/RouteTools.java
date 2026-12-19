@@ -1,0 +1,320 @@
+package zongheng.modid.client;
+
+import net.minecraft.util.math.BlockPos;
+import zongheng.modid.Model.*;
+
+import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
+
+import static zongheng.modid.client.ToolScreen.*;
+
+/** Picking, preview and drag projections all use the current world camera, in GUI pixels. */
+final class RouteTools {
+	enum Axis { X, Y, Z, PLANE }
+
+	// base may contain a temporary implicit bend. original is the selection before splitting.
+	record Move(Draft base,int index,int original,Axis axis,boolean segment,int detourEnd,Set<BlockPos> locks) {
+		boolean detour() { return detourEnd>=0; }
+		int indexAfter(Draft result) {
+			return detour() && result.points().size()>base.points().size()?index+1:index;
+		}
+		Draft apply(BlockPos delta,Predicate<BlockPos> valid) {
+			Draft result;
+			if (detour()) {
+				var work=new RouteDraft();
+				work.load(base);
+				work.detour(index,detourEnd,delta,valid);
+				result=work.snapshot();
+			} else {
+				var points=Orthogonal.move(base.points(),index,delta,segment);
+				for (int j=0;j<points.size();j++) {
+					var old=base.points().get(j).pos();
+					var to=points.get(j).pos();
+					if (!old.equals(to) && !valid.test(to)) throw new IllegalArgumentException("超出世界边界或高度限制");
+					if (!old.equals(to) && locks.contains(old)) throw new IllegalArgumentException("路口已锁定");
+				}
+				result=new Draft(base.title(),base.preset(),base.width(),points,base.choices(),base.names());
+			}
+			RouteDraft.protectJunctions(base.points(),result.points(),locks);
+			return result;
+		}
+	}
+	record Node(int index,BlockPos pos,boolean bend) {}
+	record Hit(int leg,BlockPos pos,BlockPos from,BlockPos to,boolean second,boolean surveyed) {
+		Axis normal() { return from.getX()==to.getX()?Axis.X:Axis.Z; }
+		boolean insertable() { return surveyed || from.getY()==to.getY(); }
+	}
+	record Stroke(BlockPos source,BlockPos corner,BlockPos to,int targetLeg,BlockPos guide,String match) {
+		String caption() {
+			int length=source==null?0:Math.abs(to.getX()-source.getX())+Math.abs(to.getZ()-source.getZ());
+			return (source==null?"起点":length+" 格")+" · "+to.toShortString()+match+(corner!=null?" · Tab 换向":"");
+		}
+	}
+	private final RouteDraft edit;
+	private final MapCamera cam;
+	private final RouteCanvas canvas;
+	private final Clip clip;
+	private Node hover;
+
+	RouteTools(RouteDraft edit,MapCamera cam,RouteCanvas canvas,Clip clip) {
+		this.edit=edit;
+		this.cam=cam;
+		this.canvas=canvas;
+		this.clip=clip;
+	}
+
+	static BlockPos elbow(List<Point> points,int i) {
+		if (i<0 || i+1>=points.size() || points.get(i+1).branchStart()) return null;
+		var p=points.get(i);
+		var bend=RouteCanvas.bend(p,points.get(i+1),false);
+		return bend.equals(p.pos())?null:bend;
+	}
+
+	private double distance(BlockPos p,double x,double y) {
+		return Math.hypot(cam.sx(p.getX(),p.getZ())-x,cam.sy(p.getX(),p.getY(),p.getZ())-y);
+	}
+
+	Node nearest(double x,double y,Integer level) {
+		Node best=null;
+		double min=7;
+		for (int i=0;i<edit.points.size();i++) {
+			for (int k=0;k<2;k++) {
+				var p=k==0?edit.points.get(i).pos():elbow(edit.points,i);
+				if (p==null || !clip.contains(p) || level!=null && p.getY()!=level) continue;
+				double d=distance(p,x,y);
+				if (d>min || cam.blockScale() && !canvas.hit(x,y,p,0) && d>3) continue;
+				if (best!=null && d==min && cam.depth(p)<=cam.depth(best.pos)) continue;
+				best=new Node(i,p,k==1);
+				min=d;
+			}
+		}
+		return best;
+	}
+
+	boolean betweenCuts(Hit hit) {
+		int i=hit.leg;
+		return i>0 && i+2<edit.points.size() && !edit.points.get(i).branchStart() && !edit.end(i+1)
+			&& elbow(edit.points,i)==null && hit.from.getY()==hit.to.getY()
+			&& component(edit.points.get(i-1).pos(),hit.normal())==component(hit.from,hit.normal())
+			&& component(edit.points.get(i+2).pos(),hit.normal())==component(hit.to,hit.normal());
+	}
+
+	// Prefer the surveyed center of a grade. Flat draft segments are editable even during a round trip.
+	Hit pick(View view,double x,double y,int level,boolean onlyLevel) {
+		if (view!=null) for (var snap:canvas.snappable(view,x,y)) {
+			if (onlyLevel && snap.pos().getY()!=level) continue;
+			int i=snap.leg();
+			var a=edit.points.get(i).pos();
+			var b=edit.points.get(i+1).pos();
+			var c=elbow(edit.points,i);
+			boolean second=c!=null && (a.getX()==c.getX()?snap.pos().getX()!=a.getX():snap.pos().getZ()!=a.getZ());
+			return new Hit(i,snap.pos(),second?c:a,c!=null&&!second?c:b,second,true);
+		}
+		Hit best=null;
+		double min=Double.POSITIVE_INFINITY;
+		for (int i=0;i+1<edit.points.size();i++) {
+			if (edit.end(i)) continue;
+			var c=elbow(edit.points,i);
+			var a=edit.points.get(i).pos();
+			for (int k=0;k<=(c==null?0:1);k++) {
+				var b=c!=null && k==0?c:edit.points.get(i+1).pos();
+				if (canvas.near(x,y,a,b) && (a.getY()==b.getY() || view==null)) {
+					int run=Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ());
+					double u=cam.px(b)-cam.px(a),v=cam.py(b)-cam.py(a);
+					double t=((x-cam.px(a))*u+(y-cam.py(a))*v)/Math.max(1,u*u+v*v);
+					int n=(int)Math.round(Math.min(1,Math.max(0,t))*run);
+					if (cam.blockScale() && a.getY()==b.getY()) n=cam.ground(x,y,a.getY()).getManhattanDistance(a);
+					if (run>0 && n<=run) {
+						BlockPos p=RouteCanvas.estimate(a,b,run,run,n);
+						double d=distance(p,x,y);
+						if (d<min && clip.contains(p) && (!onlyLevel || p.getY()==level)) {
+							best=new Hit(i,p,a,b,k==1,false);
+							min=d;
+						}
+					}
+				}
+				a=b;
+			}
+		}
+		return best;
+	}
+
+	Stroke stroke(double x,double y,int source,int layer,boolean snap,boolean xFirst,Line reference,View view) {
+		BlockPos from=source<0?null:edit.points.get(source).pos();
+		if (from!=null) layer=from.getY();
+		BlockPos raw=cam.ground(x,y,layer);
+		if (snap) {
+			Node node=nearest(x,y,from==null?null:layer);
+			if (node!=null && !node.pos.equals(from))
+				return target(from,node.pos,node.bend?node.index:-1,xFirst," · 拐点吸附");
+			if (reference!=null) {
+				var ref=canvas.snapReference(reference.path(),reference.pathBreaks(),x,y);
+				if (ref!=null && (from==null || ref.getY()==layer) && !ref.equals(from))
+					return target(from,ref,-1,xFirst," · 参考线");
+			}
+			Hit hit=pick(view,x,y,layer,true);
+			if (hit!=null && hit.insertable() && !hit.pos.equals(from))
+				return target(from,hit.pos,hit.leg,xFirst," · 中心线");
+		}
+		if (from==null) return new Stroke(null,null,raw,-1,null,"");
+		int dx=raw.getX()-from.getX(),dz=raw.getZ()-from.getZ();
+		Axis a=Math.abs(dx)>=Math.abs(dz)?Axis.X:Axis.Z;
+		var next=from.add(a==Axis.X?dx:0,0,a==Axis.Z?dz:0);
+		var guide=snap?align(edit.points,from,next,a):null;
+		if (guide!=null) next=aligned(next,guide,a);
+		return new Stroke(from,null,next,-1,guide,guide!=null?" · "+a+" 对齐":"");
+	}
+
+	private static Stroke target(BlockPos from,BlockPos p,int leg,boolean xFirst,String match) {
+		BlockPos c=null;
+		if (from!=null && p.getX()!=from.getX() && p.getZ()!=from.getZ())
+			c=new BlockPos(xFirst?p.getX():from.getX(),from.getY(),xFirst?from.getZ():p.getZ());
+		return new Stroke(from,c,p,leg,null,match);
+	}
+
+	static int component(BlockPos p,Axis axis) {
+		return switch (axis) {
+			case X -> p.getX();
+			case Y -> p.getY();
+			case Z -> p.getZ();
+			case PLANE -> throw new IllegalArgumentException("请选择单个轴");
+		};
+	}
+
+	static BlockPos aligned(BlockPos p,BlockPos guide,Axis axis) {
+		return p.add(vector(axis,component(guide,axis)-component(p,axis)));
+	}
+
+	BlockPos align(List<Point> points,BlockPos origin,BlockPos next,Axis axis) {
+		int limit=(int)Math.min(4,Math.floor(5/Math.max(.001,cam.zoom)));
+		BlockPos best=null;
+		for (var point:points) {
+			var p=point.pos();
+			if (!clip.contains(p) || axis!=Axis.Y && p.getY()!=origin.getY()) continue;
+			if (component(p,axis)==component(origin,axis)) continue;
+			int d=Math.abs(component(p,axis)-component(next,axis));
+			if (d<=limit) { best=p; limit=d-1; }
+		}
+		return best;
+	}
+
+	static BlockPos vector(Axis axis,int n) {
+		return new BlockPos(axis==Axis.X?n:0,axis==Axis.Y?n:0,axis==Axis.Z?n:0);
+	}
+
+	// Project mouse displacement onto a single world axis, even when the camera is looking across it.
+	BlockPos displacement(Axis axis,double dx,double dy) {
+		if (axis==Axis.PLANE) return cam.planarOffset(dx,dy);
+		if (axis==Axis.Y) return vector(axis,(int)Math.round(-dy/cam.pixelsPerHeight()));
+		double u=cam.axisX(axis==Axis.X),v=cam.axisY(axis==Axis.X);
+		int amount=(int)Math.round((dx*u+dy*v)/(cam.zoom*(u*u+v*v)));
+		return vector(axis,amount);
+	}
+
+	private record Arrow(Axis axis,double u,double v,int color) {
+		double distance(double x,double y) {
+			double t=Math.max(10,Math.min(36,x*u+y*v));
+			return Math.hypot(x-t*u,y-t*v);
+		}
+	}
+	private boolean occupied(Node node,Axis axis,int side) {
+		int i=node.index;
+		int first=node.bend?i:i-1;
+		for (int j=first;j<=first+1;j++) {
+			if (j<0 || j>=edit.points.size()) continue;
+			BlockPos neighbor;
+			if (node.bend) neighbor=edit.points.get(j).pos();
+			else {
+				if (edit.end(j)) continue;
+				neighbor=elbow(edit.points,j);
+				if (neighbor==null) neighbor=edit.points.get(j==i?i+1:i-1).pos();
+			}
+			if (Integer.signum(component(neighbor,axis)-component(node.pos,axis))==side) return true;
+		}
+		return false;
+	}
+
+	// Point the handles into free space. The sign affects drawing, never the drag projection.
+	private Arrow arrow(Axis axis,Node node) {
+		if (axis==Axis.Y) return new Arrow(axis,0,-1,0xff8cec81);
+		double u=cam.axisX(axis==Axis.X),v=cam.axisY(axis==Axis.X);
+		double size=Math.hypot(u,v);
+		if (Math.abs(u)<size*.35 ? v<0 : occupied(node,axis,1) && !occupied(node,axis,-1)) size=-size;
+		return new Arrow(axis,u/size,v/size,axis==Axis.X?RED:0xff78adff);
+	}
+
+	Node active(double x,double y) {
+		if (hover!=null && (distance(hover.pos,x,y)>44 || !clip.contains(hover.pos) ||
+				hover.index>=edit.points.size() || !hover.pos.equals(hover.bend?elbow(edit.points,hover.index):edit.points.get(hover.index).pos())))
+			hover=null;
+		Node near=nearest(x,y,null);
+		// Moving across the hit margin of a nearby point must not make an arrow disappear.
+		if (near!=null && (hover==null || distance(near.pos,x,y)<3 || pickAxis(hover,x,y)==null)) hover=near;
+		if (hover!=null) return hover;
+		if (edit.selected<0 || edit.segment || edit.size()>1) return null;
+		BlockPos p=edit.points.get(edit.selected).pos();
+		return clip.contains(p)?new Node(edit.selected,p,false):null;
+	}
+
+	Axis pickAxis(Node node,double x,double y) {
+		double dx=x-cam.px(node.pos),dy=y-cam.py(node.pos);
+		if (Math.hypot(dx,dy)<7 && (Math.hypot(dx,dy)<4 || canvas.hit(x,y,node.pos,0))) return Axis.PLANE;
+		Axis best=null;
+		double limit=5;
+		for (Axis a:List.of(Axis.X,Axis.Y,Axis.Z)) {
+			double d=arrow(a,node).distance(dx,dy);
+			if (d<limit) { limit=d; best=a; }
+		}
+		return best;
+	}
+
+	void gizmo(Editor e,Node node,Axis selected) {
+		int x=cam.px(node.pos),y=cam.py(node.pos);
+		for (var a:List.of(Axis.X,Axis.Y,Axis.Z)) {
+			var arm=arrow(a,node);
+			double u=arm.u,v=arm.v;
+			double tx=x+u*28,ty=y+v*28;
+			int c=selected==a?WHITE:arm.color;
+			cam.line(e.g,x,y,tx,ty,4,INK);
+			cam.line(e.g,x,y,tx,ty,selected==a?3:2,c);
+			for (int i=-1;i<=1;i+=2)
+				cam.line(e.g,tx,ty,tx-u*6+i*v*3,ty-v*6-i*u*3,2,c);
+			boolean reverse=a!=Axis.Y && (u*cam.axisX(a==Axis.X)+v*cam.axisY(a==Axis.X)<0);
+			e.text((reverse?"-":"")+a.name(),(int)Math.round(x+u*35)-(reverse?6:3),(int)Math.round(y+v*35)-4,c);
+		}
+		e.g.fill(x-5,y-5,x+6,y+6,INK);
+		e.g.fill(x-3,y-3,x+4,y+4,selected==Axis.PLANE?WHITE:GOLD);
+	}
+
+	void highlight(Editor e,Hit hit) {
+		if (hit.from.getY()==hit.to.getY() && clip.contains(hit.from) && clip.contains(hit.to))
+			cam.line(e.g,hit.from,hit.to,2.3,GOLD);
+		int x=cam.px(hit.pos),y=cam.py(hit.pos);
+		var normal=hit.normal();
+		double u=cam.axisX(normal==Axis.X),v=cam.axisY(normal==Axis.X);
+		double length=Math.hypot(u,v);
+		u/=length;
+		v/=length;
+		for (int side=-1;side<=1;side+=2) {
+			double tx=x+u*side*11,ty=y+v*side*11;
+			cam.line(e.g,x,y,tx,ty,1.5,GOLD);
+			for (int sign=-1;sign<=1;sign+=2)
+				cam.line(e.g,tx,ty,tx-side*u*4+sign*v*3,ty-side*v*4-sign*u*3,1.5,GOLD);
+		}
+	}
+
+	void preview(Editor e,Stroke stroke,boolean valid) {
+		var to=stroke.to;
+		int color=valid?GOLD:RED;
+		if (stroke.source!=null) {
+			var corner=stroke.corner==null?stroke.source:stroke.corner;
+			cam.line(e.g,stroke.source,corner,2,color);
+			cam.line(e.g,corner,to,2,color);
+			if (stroke.corner!=null) e.g.drawBorder(cam.px(corner)-3,cam.py(corner)-3,7,7,color);
+		}
+		if (stroke.guide!=null) cam.line(e.g,stroke.guide,to,1,Blueprint.EMPTY);
+		if (cam.blockScale()) cam.cursor(e.g,to,color);
+		e.g.drawBorder(cam.px(to)-5,cam.py(to)-5,11,11,color);
+	}
+}

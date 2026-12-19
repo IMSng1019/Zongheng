@@ -75,6 +75,10 @@ final class NetworkScreen extends ToolScreen {
 			for (var city:l.cities().entrySet()) places.put(BlockPos.fromLong(city.getKey()),city.getValue());
 			places.putIfAbsent(l.path().get(0),l.info().draft().title()+" · 起");
 			places.putIfAbsent(l.path().get(l.path().size()-1),l.info().draft().title()+" · 终");
+			for (int start:l.pathBreaks()) {
+				places.putIfAbsent(l.path().get(start-1),l.info().draft().title()+" · 终");
+				places.putIfAbsent(l.path().get(start),l.info().draft().title()+" · 分支");
+			}
 		}
 		if (reply.more()) { page++; delay=3; return; }
 		loaded=true;
@@ -120,6 +124,7 @@ final class NetworkScreen extends ToolScreen {
 		for (int i=1;i<l.path().size();i++) {
 			var p=l.path().get(i);
 			int nx=x(p.getX()),ny=y(p.getZ());
+			if (l.pathBreaks().contains(i)) { px=nx; py=ny; continue; }
 			int x1=Math.max(-5,Math.min(px,nx)),x2=Math.min(mapW+5,Math.max(px,nx));
 			int y1=Math.max(HEADER-5,Math.min(py,ny)),y2=Math.min(height,Math.max(py,ny));
 			if (x1<=x2 && y1<=y2 && (nx!=px || ny!=py)) {
@@ -307,6 +312,7 @@ final class NetworkScreen extends ToolScreen {
 		if (choice!=null) { pick(choice); return true; }
 		selected=null;
 		for (var line:lines) for (int i=1;i<line.path().size();i++) {
+			if (line.pathBreaks().contains(i)) continue;
 			var a=line.path().get(i-1);
 			var b=line.path().get(i);
 			int x1=x(a.getX()),x2=x(b.getX()),y1=y(a.getZ()),y2=y(b.getZ());

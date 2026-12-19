@@ -54,6 +54,7 @@ public final class AutoPlanner {
 	private final Terrain terrain;
 	private final int maxCells, maxLength, radius;
 	private final List<List<Path>> legs = new ArrayList<>();
+	private final Set<BlockPos> anchors = new HashSet<>();
 	private final Map<Draft,Choice> valid = new LinkedHashMap<>();
 	private String problem = "请增加沿线勘察范围或调整必经点";
 
@@ -64,12 +65,16 @@ public final class AutoPlanner {
 		this.maxCells = maxCells;
 		this.maxLength = maxLength;
 		radius = draft.width() == 0 ? 2 : draft.width() / 2 + 1;
+		var seen=new HashSet<BlockPos>();
+		for (var p : draft.points()) if (!seen.add(p.pos())) anchors.add(p.pos());
+		for (long key:draft.names().keySet()) anchors.add(BlockPos.fromLong(key));
 	}
 
 	public static List<Choice> search(Draft draft, Map<String,List<Template>> sets, Terrain terrain,
 			int maxCells, int maxLength) {
 		if (draft.points().size() < 2 || draft.points().size() > 256) throw new IllegalArgumentException("智能选线需要 2 至 256 个控制点");
 		if (draft.width() != 0 && draft.width() != 5 && draft.width() != 7) throw new IllegalArgumentException("道路规格无效");
+		draft.validateBranches();
 		if (!sets.keySet().containsAll(draft.presets())) throw new IllegalArgumentException("缺少分段套装版本");
 		if (length(draft) > maxLength) throw new IllegalArgumentException("线路过长，请分段规划");
 		return new AutoPlanner(draft, sets, terrain, maxCells, maxLength).compare();
@@ -77,15 +82,20 @@ public final class AutoPlanner {
 
 	private static long length(Draft d) {
 		long total = 0;
-		for (int i = 1; i < d.points().size(); i++)
+		for (int i = 1; i < d.points().size(); i++) {
+			if (d.points().get(i).branchStart()) continue;
 			total += d.points().get(i-1).pos().getManhattanDistance(d.points().get(i).pos());
+		}
 		return total;
 	}
 
 	private List<Choice> compare() {
 		int length = (int)length(draft);
 		int stride = Math.max(1, length / 1600);
-		for (int i = 0; i+1 < draft.points().size(); i++) legs.add(options(i, stride, length > 3000));
+		for (int i = 0; i+1 < draft.points().size(); i++) {
+			// Retain the original indices for mandatory points and segment presets.
+			legs.add(draft.points().get(i+1).branchStart() ? List.of() : options(i, stride, length > 3000));
+		}
 		Set<Draft> candidates = new LinkedHashSet<>();
 		candidates.add(draft);
 		if (draft.points().stream().anyMatch(p -> p.pos().getY() != draft.points().get(0).pos().getY())) {
@@ -128,10 +138,12 @@ public final class AutoPlanner {
 		if (!goal.strategy.equals("ORIGINAL") || choices.containsKey("@strategy")) choices.put("@strategy",goal.strategy);
 		for (int i = 0; i < legs.size(); i++) {
 			var options = legs.get(i);
-			options.sort(Comparator.comparingLong((Path p) -> p.rank(goal)).thenComparingLong(p -> p.rank(Goal.BALANCED)));
-			Path path = rank < options.size() && options.get(rank).conflicts == 0 ? options.get(rank) : options.get(0);
 			int from = points.size();
 			points.add(draft.points().get(i));
+			if (points.size() >= 256) return;
+			if (options.isEmpty()) continue;
+			options.sort(Comparator.comparingLong((Path p) -> p.rank(goal)).thenComparingLong(p -> p.rank(Goal.BALANCED)));
+			Path path = rank < options.size() && options.get(rank).conflicts == 0 ? options.get(rank) : options.get(0);
 			if (!implicitElbow(i,path.via()))
 				for (var pos : path.via()) points.add(new Point(pos,false,true,""));
 			if (points.size() >= 256) return;
@@ -174,13 +186,18 @@ public final class AutoPlanner {
 		int rise = 0, grade = 0;
 		// Peak absolute change over a rolling eight-block horizontal interval.
 		var centers = plan.centers();
-		for (int i = 1; i < centers.size(); i++) {
+		var breaks = candidate.centerBreaks();
+		for (int i = 1, start = 0; i < centers.size(); i++) {
+			if (breaks.contains(i)) {
+				start = i;
+				continue;
+			}
 			int y = centers.get(i).getY();
 			rise += Math.abs(y - centers.get(i-1).getY());
-			grade = Math.max(grade, Math.abs(y - centers.get(Math.max(0,i-8)).getY()));
+			grade = Math.max(grade, Math.abs(y - centers.get(Math.max(start,i-8)).getY()));
 		}
 		Layout bill = planner.out;
-		valid.put(candidate,new Choice("", candidate, centers.size()-1, bill.materials + 23 * plan.filters().size(),
+		valid.put(candidate,new Choice("", candidate, centers.size()-1-breaks.size(), bill.materials + 23 * plan.filters().size(),
 				clearance, grade, rise, bill.bridgeItems, bill.tunnelItems));
 	}
 
@@ -209,7 +226,7 @@ public final class AutoPlanner {
 			turns.add(List.of());
 			Direction dir = dx == 0 ? (dz > 0 ? Direction.SOUTH : Direction.NORTH) : (dx > 0 ? Direction.EAST : Direction.WEST);
 			boolean openStart = index == 0 && !fixed(first);
-			boolean openEnd = index+2 == draft.points().size() && !fixed(last);
+			boolean openEnd = (index+2 == draft.points().size() || draft.points().get(index+2).branchStart()) && !fixed(last);
 			int[] shifts = longLine ? new int[]{6,-6} : new int[]{8,-8,12,-12,14,-14};
 			int start = fixed(first) ? 23 : 9, end = fixed(last) ? 23 : 9;
 			if (dy == 0 && run >= 32) {
@@ -315,8 +332,8 @@ public final class AutoPlanner {
 		paths.add(via);
 	}
 
-	private static boolean fixed(Point p) {
-		return p.station() || p.junction() != null && !p.junction().isBlank();
+	private boolean fixed(Point p) {
+		return anchors.contains(p.pos()) || p.station() || p.junction() != null && !p.junction().isEmpty();
 	}
 
 	private Path probe(BlockPos start, BlockPos end, List<BlockPos> via, int stride) {

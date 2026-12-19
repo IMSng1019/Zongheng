@@ -77,6 +77,45 @@ class RoadGeometryTest {
 		}
 	}
 
+	@Test void branchedIceDoesNotCreateAnEdgeBetweenAdjacentButUnconnectedEnds() {
+		var joint=new BlockPos(0,70,0);
+		var route=List.of(joint.west(),joint,joint.east(),joint.east().south(),joint.south(),joint,joint.north());
+		var cells=new ArrayList<Cell>();
+		for (int x=-3;x<=3;x++) for (int z=-3;z<=3;z++)
+			cells.add(new Cell(joint.add(x,0,z),Blocks.BLUE_ICE.getDefaultState(),"冰道",false,false));
+		var p=project(5,cells,route);
+		var points=new ArrayList<Point>();
+		for(int i=0;i<route.size();i++) points.add(new Point(route.get(i),false,true,"",i==5));
+		p.draft=new Draft("支线","default",5,points,Map.of(),Map.of());
+		var graph=RoadGeometry.build(p);
+		assertEquals(3,graph.roads().size());
+		assertTrue(graph.roads().stream().anyMatch(r->r.points().contains(new RoadGeometry.Vertex(.5,71,1.5))));
+		assertTrue(graph.roads().stream().allMatch(r->r.points().contains(new RoadGeometry.Vertex(.5,71,.5))));
+	}
+
+	@Test void stationBeforeBranchUsesIncomingLaneAndAllTerminiMustRemainConnected() {
+		var joint=new BlockPos(30,80,0);
+		var p=new Project();
+		p.draft=new Draft("路网","default",0,List.of(new Point(joint.north(80),true,true,""),
+			new Point(joint,false,true,""),new Point(joint.south(80),true,true,""),
+			new Point(joint,false,true,"",true),new Point(joint.east(80),true,true,"")),Map.of(),Map.of(joint.asLong(),"南湖"));
+		p.plan=RoutePlanner.plan(p.draft,Templates.defaults(),(x,z)->78,80000);
+		assertTrue(p.plan.issues().stream().noneMatch(Issue::blocking),p.plan.issues().toString());
+		assertEquals(List.of(joint),p.plan.junctions());
+		assertEquals(12,p.plan.filters().size());
+		assertTrue(p.plan.filters().stream().allMatch(f->f.label().startsWith("南湖")));
+		RoadGeometry.requirePassage(p);
+		var graph=RoadGeometry.build(p);
+		assertEquals(3,graph.stations().size());
+		assertEquals(29.5,graph.stations().get(1).position().x());
+		assertEquals(1.5,graph.stations().get(2).position().z());
+		p.faults.add(joint.south(40).west().asLong());
+		assertThrows(IllegalArgumentException.class,()->RoadGeometry.requirePassage(p));
+		p.faults.clear();
+		p.faults.add(joint.east(40).south().asLong());
+		assertThrows(IllegalArgumentException.class,()->RoadGeometry.requirePassage(p));
+	}
+
 	@Test void defaultJunctionConnectsBothLanesAndBindsThreeStationsInEitherDirection() {
 		for (int sign : new int[]{-1, 1}) {
 			List<Point> points = List.of(

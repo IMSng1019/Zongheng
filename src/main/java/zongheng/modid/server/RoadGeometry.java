@@ -47,8 +47,6 @@ final class RoadGeometry {
 		if (project.draft.width()==0) g.rail();
 		else g.ice();
 		if (g.edges.isEmpty()) throw new IllegalArgumentException("未找到连续的轨道或冰面");
-		var first=g.endpoints(route.get(0),route.get(1));
-		var last=g.endpoints(route.get(route.size()-1),route.get(route.size()-2));
 		var components=new HashMap<BlockPos,Integer>();
 		int count=0;
 		for (var start:g.edges.keySet()) {
@@ -62,16 +60,57 @@ final class RoadGeometry {
 				queue.addAll(g.edges.get(pos));
 			}
 		}
-		for (var ends:List.of(first,last)) for (var endpoint:ends) {
-			var component=components.get(endpoint);
-			var other=ends==first?last:first;
-			if (component==null || other.stream().noneMatch(p->component.equals(components.get(p))))
-				throw new IllegalArgumentException("线路中断，请核对双线、坡度和站内轨道 "+endpoint.toShortString());
+		// Both lanes at every terminus must reach the same components. The two
+		// lanes are separate on simple roads and may join at a working switch.
+		Set<Integer> expected=null;
+		for (var ends:g.terminals()) {
+			var reached=new HashSet<Integer>();
+			for (var endpoint:ends) reached.add(components.get(endpoint));
+			if (reached.contains(null) || expected!=null && !reached.equals(expected))
+				throw new IllegalArgumentException("线路中断，请核对双线、坡度和站内轨道 "+ends.get(0).toShortString());
+			expected=reached;
 		}
 		g.trace();
 		g.bindStations();
 		if (g.stations.size()!=project.draft.points().stream().filter(pt->pt.station()).count())
 			throw new IllegalArgumentException("车站停靠点没有接入本线，请检查站内通道");
+	}
+
+	private List<List<BlockPos>> terminals() {
+		var route=p.plan.centers();
+		var breaks=p.draft.centerBreaks();
+		if (breaks.isEmpty())
+			return List.of(endpoints(route.get(0),route.get(1)),endpoints(route.get(route.size()-1),route.get(route.size()-2)));
+
+		// A repeated center is a connection, not a free end. A branch can
+		// even turn an old terminus into a corner without a track at its center.
+		var counts=new HashMap<BlockPos,Integer>();
+		for (var pos:route) counts.merge(pos,1,Integer::sum);
+		var checks=new ArrayList<List<BlockPos>>();
+		int start=0;
+		for (int end=0;end<route.size();end++) {
+			if (end+1<route.size() && !breaks.contains(end+1)) continue;
+			if (end==start) throw new IllegalArgumentException("支线缺少可通行路段");
+			int before=checks.size();
+			if (counts.get(route.get(start))==1) checks.add(endpoints(route.get(start),route.get(start+1)));
+			if (counts.get(route.get(end))==1) checks.add(endpoints(route.get(end),route.get(end-1)));
+			if (before==checks.size()) {
+				// A branch can also rejoin the network. Sample a straight run
+				// rather than assuming its joint has a specific switch layout.
+				int run=start,longest=0,mid=start;
+				for (int i=start+1;i<=end;i++) {
+					if (i<end && route.get(i).subtract(route.get(i-1)).equals(route.get(i+1).subtract(route.get(i)))) continue;
+					if (i-run>longest) {
+						longest=i-run;
+						mid=(i+run)/2;
+					}
+					run=i;
+				}
+				checks.add(endpoints(route.get(mid),route.get(mid+1)));
+			}
+			start=end+1;
+		}
+		return checks;
 	}
 
 	private List<BlockPos> endpoints(BlockPos end,BlockPos adjacent) {
@@ -122,7 +161,9 @@ final class RoadGeometry {
 
 	private void ice() {
 		var centers = p.plan.centers();
+		var breaks = p.draft.centerBreaks();
 		for (int i = 1; i < centers.size(); i++) {
+			if (breaks.contains(i)) continue;
 			BlockPos a = centers.get(i - 1), b = centers.get(i);
 			if (Math.abs(a.getY()-b.getY())>1 || Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ())!=1) continue;
 			Direction dir = a.getX() == b.getX() ? Direction.EAST : Direction.SOUTH;
@@ -264,12 +305,13 @@ final class RoadGeometry {
 			if (brokenEquipment(pos,32,true)) continue;
 			var stops=p.plan.stationStops().getOrDefault(pos.asLong(),List.of());
 			if (p.draft.width() == 0) {
-				var start = i + 1 < route.size() ? control : route.get(i - 1);
-				BlockPos end = i + 1 < route.size() ? route.get(i + 1).pos() : pos;
+				boolean outgoing = i + 1 < route.size() && !route.get(i+1).branchStart();
+				var start = outgoing ? control : route.get(i - 1);
+				BlockPos end = outgoing ? route.get(i + 1).pos() : pos;
 				int dx = Integer.compare(end.getX(), start.pos().getX());
 				int dz = Integer.compare(end.getZ(), start.pos().getZ());
 				if (dx != 0 && dz != 0) {
-					if (start.xFirst() == (i + 1 < route.size())) dz = 0;
+					if (start.xFirst() == outgoing) dz = 0;
 					else dx = 0;
 				}
 				// Use exactly the physical right-hand stopping lane of this route.

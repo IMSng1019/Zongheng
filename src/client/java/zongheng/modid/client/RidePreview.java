@@ -35,9 +35,15 @@ final class RidePreview extends Screen {
 		super(Text.literal("第一人称 · 沿线预览"));
 		this.parent=parent;
 		this.model=model;
-		this.centers=view.plan().centers();
+		var path=view.plan().centers();
+		int begin=0,end=path.size();
+		for (int split:view.info().draft().centerBreaks()) {
+			if (split<=start) begin=Math.max(begin,split);
+			else end=Math.min(end,split);
+		}
+		this.centers=path.subList(begin,end);
 		last=centers.size()-1;
-		distance=MathHelper.clamp(start,0,last);
+		distance=MathHelper.clamp(start-begin,0,last);
 		eyeHeight=view.info().draft().width()==0 ? 1.65 : 2.45;
 	}
 

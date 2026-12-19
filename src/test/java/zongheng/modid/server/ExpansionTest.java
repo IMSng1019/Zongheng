@@ -187,6 +187,32 @@ class ExpansionTest {
 		assertEquals("东港",line.cities().get(b.asLong()));
 	}
 
+	@Test void compressedMapKeepsBranchStartsAfterReload(@TempDir Path dir) {
+		var p=new Project();
+		var joint=new BlockPos(40,70,42);
+		var a=joint.west(10);
+		var b=joint.east(14);
+		var c=joint.south(17);
+		p.draft=new Draft("分岔","default",0,List.of(new Point(a,false,true,""),new Point(joint,false,true,"车场"),
+			new Point(b,true,true,""),new Point(joint,false,true,"",true),new Point(c,true,true,"")),Map.of(),Map.of());
+		var points=new ArrayList<BlockPos>();
+		for (int i=0;i<=24;i++) points.add(a.east(i));
+		for (int i=0;i<=17;i++) points.add(joint.south(i));
+		p.plan=new Plan(List.of(),List.of(),List.of(),points,List.of(),List.of(joint));
+		p.owner=UUID.randomUUID();
+		var store=new Store(dir);
+		store.data.projects.put(p.id,p);
+		store.write(p.file(),p.plan);
+		store.save();
+		var loaded=new Store(dir).data.projects.get(p.id);
+		assertEquals(p.draft,loaded.draft);
+		assertEquals(Set.of(25),loaded.draft.centerBreaks());
+		var line=Catalog.line(loaded,p.owner);
+		assertEquals(List.of(a,joint,b,joint,c),line.path());
+		assertEquals(Set.of(3),line.pathBreaks());
+		assertEquals(line,Catalog.line(loaded,p.owner));
+	}
+
 	@Test void upgradeChecksOldArchivesWithoutReopeningPlans(@TempDir Path dir) {
 		var store=new Store(dir);
 		var p=new Project();

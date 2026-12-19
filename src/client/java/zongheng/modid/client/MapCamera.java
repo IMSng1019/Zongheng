@@ -107,6 +107,13 @@ final class MapCamera {
 		return cb<.18 ? 4 : Math.max(.25,zoom*cb);
 	}
 
+	double axisX(boolean alongX) { return alongX?ca:-sa; }
+	double axisY(boolean alongX) { return (alongX?sa:ca)*sb; }
+
+	BlockPos planarOffset(double dx,double dy) {
+		return new BlockPos((int)Math.round((ca*dx+sa*dy/sb)/zoom),0,(int)Math.round((ca*dy/sb-sa*dx)/zoom));
+	}
+
 	// Invert the orthonormal camera basis. BlockPos centers correspond to p + 0.5 in block shapes.
 	Vec3d ray(double mx,double my,double depth) {
 		double u=(mx-cx)/zoom, v=(my-cy)/zoom;

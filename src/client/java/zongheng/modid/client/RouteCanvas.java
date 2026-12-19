@@ -24,22 +24,23 @@ final class RouteCanvas {
 		this.sets=sets;
 	}
 
-	void handles(List<Point> displayed,boolean previous,boolean editable,Map<BlockPos,String> junctions) {
+	void handles(List<Point> displayed,boolean previous,Map<BlockPos,String> junctions) {
 		var g=screen.g;
+		var seen=new HashSet<BlockPos>();
 		for (int i = 0; i < displayed.size(); i++) {
 			Point p = displayed.get(i);
 			if (!clip.contains(p.pos())) continue;
 			int a = cam.px(p.pos()), b = cam.py(p.pos());
+			if (!seen.add(p.pos())) {
+				g.drawBorder(a-6,b-6,13,13,!previous&&edit.includes(i)?GOLD:TEAL);
+				continue;
+			}
 			int color = !previous && edit.includes(i) ? GOLD : p.station() ? Blueprint.KEEP : WHITE;
 			if (cam.blockScale() && !previous && edit.includes(i)) cam.frame(g,p.pos(),p.pos(),false,GOLD);
 			g.fill(a-4,b-4,a+5,b+5,INK);
 			g.fill(a-3,b-3,a+4,b+4,color);
-			if (i == edit.selected || cam.zoom >= 2) screen.text((p.station() ? "站" : "") + (i+1),a+5,b+2,color);
-			if (edit.selected == i && cam.orbit && editable) {
-				g.fill(a,b-24,a+1,b-4,GOLD);
-				g.fill(a-3,b-27,a+4,b-20,GOLD);
-				screen.text("Y " + p.pos().getY(),a+5,b-26,GOLD);
-			}
+			if (!junctions.containsKey(p.pos()) && (i == edit.selected || cam.zoom >= 2))
+				screen.text((p.station() ? "站" : "") + (i+1),a+5,b+2,color);
 		}
 		for (var e : junctions.entrySet()) {
 			if (!clip.contains(e.getKey())) continue;
@@ -49,7 +50,7 @@ final class RouteCanvas {
 		}
 	}
 
-	BlockPos bend(Point from, Point to, boolean alternate) {
+	static BlockPos bend(Point from, Point to, boolean alternate) {
 		var a = from.pos();
 		var b = to.pos();
 		boolean horizontal = from.xFirst() ^ alternate;
@@ -63,6 +64,7 @@ final class RouteCanvas {
 		int from=0;
 		for (int i=0; i+1<path.size(); i++) {
 			Point a=path.get(i), b=path.get(i+1);
+			if (b.branchStart()) { from++; continue; }
 			var turn = bend(a,b,false);
 			if (!previous && (edit.selected == i || edit.selected == i + 1) &&
 					a.pos().getX()!=b.pos().getX() && a.pos().getZ()!=b.pos().getZ()) {
@@ -89,8 +91,10 @@ final class RouteCanvas {
 		}
 	}
 
-	void reference(List<BlockPos> points) {
+	void reference(Line line) {
+		var points=line.path();
 		for (int i=1;i<points.size();i++) {
+			if (line.pathBreaks().contains(i)) continue;
 			var a=points.get(i-1);
 			var b=points.get(i);
 			if (!clip.contains(a) && !clip.contains(b)) continue;
@@ -100,9 +104,14 @@ final class RouteCanvas {
 
 	/** Only the server's center line is used. Straight compressed runs are interpolated in block space. */
 	BlockPos snapReference(List<BlockPos> path,double x,double y) {
+		return snapReference(path,Set.of(),x,y);
+	}
+
+	BlockPos snapReference(List<BlockPos> path,Set<Integer> breaks,double x,double y) {
 		BlockPos best=null;
 		double distance=Math.max(5,cam.zoom*.72);
 		for (int i=1;i<path.size();i++) {
+			if (breaks.contains(i)) continue;
 			var a=path.get(i-1);
 			var b=path.get(i);
 			int dx=b.getX()-a.getX(),dy=b.getY()-a.getY(),dz=b.getZ()-a.getZ();
@@ -160,17 +169,22 @@ final class RouteCanvas {
 		if(view==null || view.plan().centers().size()<2) return List.of();
 		var centers=view.plan().centers();
 		var candidates=new ArrayList<Snap>();
+		double radius=Math.max(5,cam.zoom*.72);
 		int from=0;
 		var points=view.info().draft().points();
 		for (int i=0;i+1<points.size();i++) {
+			if (points.get(i+1).branchStart()) { from++; continue; }
 			BlockPos a=points.get(i).pos(), b=points.get(i+1).pos();
 			int to=from+Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ());
 			Snap best=null;
 			for(int j=from;j<=to && j<centers.size();j++) {
 				BlockPos p=centers.get(j);
 				if(!clip.contains(p)) continue;
-				double distance=Math.hypot(cam.sx(p.getX(),p.getZ())-x,cam.sy(p.getX(),p.getY(),p.getZ())-y);
-				if(distance>Math.max(5,cam.zoom*.72) || cam.blockScale() && !hit(x,y,p,0)) continue;
+				double dx=cam.sx(p.getX(),p.getZ())-x;
+				if (Math.abs(dx)>radius) continue;
+				double dy=cam.sy(p.getX(),p.getY(),p.getZ())-y;
+				if (dx*dx+dy*dy>radius*radius || cam.blockScale() && !hit(x,y,p,0)) continue;
+				double distance=Math.sqrt(dx*dx+dy*dy);
 				if(best==null || distance<best.distance) best=new Snap(i,p,distance,cam.depth(p));
 			}
 			if(best!=null) candidates.add(best);
@@ -187,6 +201,7 @@ final class RouteCanvas {
 		for(int i=begin;i<edit.points.size()-1;i++) {
 			if (!edit.includes(i) && !edit.includes(i+1) && !(edit.segment && i==edit.selected+1)) continue;
 			Point a=edit.points.get(i),b=edit.points.get(i+1);
+			if (b.branchStart()) continue;
 			BlockPos turn=bend(a,b,false);
 			var start=a.pos();
 			var end=b.pos();
@@ -205,11 +220,11 @@ final class RouteCanvas {
 			if (!p.station() && p.junction().isEmpty()) continue;
 			var kind=p.station()?zongheng.modid.template.Kind.STATION:zongheng.modid.template.Kind.JUNCTION;
 			var selectedName=edit.choices.getOrDefault(kind.name(),edit.choices.get("@prefer."+kind.name()));
-			for (Template t:sets.getOrDefault(edit.presetAt(Math.min(i,edit.points.size()-2)),List.of())) {
+			for (Template t:sets.getOrDefault(edit.presetAt(edit.end(i)?i-1:i),List.of())) {
 				if(t.kind()!=kind || (t.width()!=edit.gauge && !(edit.gauge>0 && t.width()==-1))) continue;
 				if(selectedName!=null && !selectedName.equals(t.name())) continue;
 				int dx=t.sizeX()/2,dz=t.sizeZ()/2;
-				var end=edit.points.get(i==edit.points.size()-1?i-1:i+1).pos();
+				var end=edit.points.get(edit.end(i)?i-1:i+1).pos();
 				if (!t.ports().isEmpty() && (t.ports().get(0).outward().getOffsetX()!=0)!=(end.getX()!=p.pos().getX())) {
 					int swap=dx; dx=dz; dz=swap;
 				}

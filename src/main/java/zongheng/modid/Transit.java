@@ -32,6 +32,10 @@ public final class Transit {
 			anchors.addAll(line.junctions());
 			anchors.add(line.path().get(0));
 			anchors.add(line.path().get(line.path().size()-1));
+			for (int start:line.pathBreaks()) {
+				anchors.add(line.path().get(start-1));
+				anchors.add(line.path().get(start));
+			}
 			for (long k:line.cities().keySet()) anchors.add(BlockPos.fromLong(k));
 		}
 		var edges=new HashMap<Node,List<Edge>>();
@@ -44,11 +48,13 @@ public final class Transit {
 			int distance=0;
 			for(int j=0;j<points.size();j++) {
 				var b=points.get(j);
-				var a=j==0?b:points.get(j-1);
+				boolean start=j==0||l.pathBreaks().contains(j);
+				if (start) { last=null; distance=0; }
+				var a=start?b:points.get(j-1);
 				int run=Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ());
 				int dx=Integer.compare(b.getX(),a.getX()),dz=Integer.compare(b.getZ(),a.getZ());
 				// Expand straight runs for intersection detection only, never for graph storage.
-				for(int n=j==0?0:1;n<=run;n++) {
+				for(int n=start?0:1;n<=run;n++) {
 					BlockPos at=n==run?b:a.add(n*dx,0,n*dz);
 					if (last!=null) distance++;
 					if (!anchors.contains(at)) continue;
@@ -119,6 +125,7 @@ public final class Transit {
 	}
 
 	private static boolean endpoint(Line line,BlockPos pos) {
+		for (int start:line.pathBreaks()) if (line.path().get(start-1).equals(pos)) return true;
 		return line.path().get(0).equals(pos) || line.path().get(line.path().size()-1).equals(pos);
 	}
 }

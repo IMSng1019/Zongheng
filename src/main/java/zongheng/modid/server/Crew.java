@@ -92,7 +92,7 @@ final class Crew {
 				p.require(READY,PAUSED);
 				ensure(args.length>=2,"请选择路段");
 				int index=Integer.parseInt(args[1]);
-				ensure(index>=0 && index<p.draft.points().size()-1,"无此路段");
+				ensure(index>=0 && index<p.draft.points().size()-1 && !p.draft.points().get(index+1).branchStart(),"无此路段");
 				String label="第 "+(index+1)+" 段";
 				if ("done".equals(args[0])) {
 					ensure(user.equals(contracts.get(index)),"仅承包人可提交本段");

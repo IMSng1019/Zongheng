@@ -34,7 +34,7 @@ final class RouteDraft {
 		preset=d.preset();
 		gauge=d.width();
 		points.clear();
-		for (Point p:d.points()) points.add(new Point(p.pos(),p.station(),p.xFirst(),Objects.requireNonNullElse(p.junction(),"")));
+		for (Point p:d.points()) points.add(new Point(p.pos(),p.station(),p.xFirst(),Objects.requireNonNullElse(p.junction(),""),p.branchStart()));
 		names.clear();
 		names.putAll(d.names());
 		choices.clear();
@@ -67,6 +67,29 @@ final class RouteDraft {
 
 	boolean includes(int index) { return group.contains(index); }
 	int size() { return group.size(); }
+	int first() { return group.first(); }
+	int last() { return group.last(); }
+	boolean continuous() { return !group.isEmpty() && last()-first()+1==size(); }
+	boolean end(int i) { return i+1>=points.size() || points.get(i+1).branchStart(); }
+
+	boolean shared(int index) {
+		if (index<0 || index>=points.size()) return false;
+		var pos=points.get(index).pos();
+		for (int i=0;i<points.size();i++) if (i!=index && points.get(i).pos().equals(pos)) return true;
+		return false;
+	}
+
+	int owner(int i) {
+		if (points.get(i).branchStart())
+			for (int j=0;j<i;j++) if (points.get(j).pos().equals(points.get(i).pos())) return j;
+		return i;
+	}
+
+	void selectBranch(int i) {
+		while (i>0 && !points.get(i).branchStart()) i--;
+		select(i,false);
+		while (!end(i)) group.add(++i);
+	}
 
 	void toggle(int index) {
 		segment=false;
@@ -98,7 +121,7 @@ final class RouteDraft {
 		}
 		var target=new HashMap<Integer,BlockPos>();
 		target.put(selected,points.get(selected).pos().withY(y));
-		if (segment && selected+1<points.size()) target.put(selected+1,points.get(selected+1).pos().withY(y));
+		if (segment && !end(selected)) target.put(selected+1,points.get(selected+1).pos().withY(y));
 		place(target,valid);
 	}
 
@@ -107,24 +130,95 @@ final class RouteDraft {
 	}
 
 	private void place(Map<Integer,BlockPos> next,Predicate<BlockPos> valid) {
+		var destinations=new HashMap<BlockPos,BlockPos>();
+		for (int i=0;i<points.size();i++) {
+			var from=points.get(i).pos();
+			var to=next.getOrDefault(i,from);
+			var previous=destinations.putIfAbsent(from,to);
+			if (previous!=null && !previous.equals(to))
+				throw new IllegalArgumentException("分支接点已锁定，请一起选中相连的点");
+		}
 		for (BlockPos p:next.values())
 			if (!valid.test(p)) throw new IllegalArgumentException("坐标越过世界边界或高度限制");
-		for (int i:next.keySet()) {
-			var p=points.get(i);
-			if (!p.junction().isEmpty()) names.remove(p.pos().asLong());
+		// Build a fresh map so translating one label onto another label's old position
+		// works regardless of iteration order. A shared endpoint only moves once.
+		var labels=new HashMap<Long,String>();
+		for (var entry:names.entrySet()) {
+			var from=BlockPos.fromLong(entry.getKey());
+			var to=destinations.get(from);
+			if (to==null) to=translatedLabel(from,destinations);
+			if (!from.equals(to) && !valid.test(to)) throw new IllegalArgumentException("路口超出世界边界或高度范围");
+			label(labels,to,entry.getValue());
 		}
+		for (var point:points) if (!point.junction().isEmpty())
+			label(labels,destinations.get(point.pos()),point.junction().strip());
+		names.clear();
+		names.putAll(labels);
 		next.forEach((i,to)->{
 			Point p=points.get(i);
-			if (!p.junction().isEmpty()) names.put(to.asLong(),p.junction().strip());
-			points.set(i,new Point(to,p.station(),p.xFirst(),p.junction()));
+			points.set(i,new Point(to,p.station(),p.xFirst(),p.junction(),p.branchStart()));
 		});
+	}
+
+	// A surveyed junction may be inside a span without its own control point.
+	// Move it only when every incident span participates in the same translation.
+	private BlockPos translatedLabel(BlockPos pos,Map<BlockPos,BlockPos> destinations) {
+		BlockPos delta=null;
+		for (int i=0;i+1<points.size();i++) {
+			Point a=points.get(i),b=points.get(i+1);
+			if (b.branchStart() || !along(pos,a,b)) continue;
+			BlockPos offset=destinations.get(a.pos()).subtract(a.pos());
+			if (delta!=null && !offset.equals(delta) || !offset.equals(destinations.get(b.pos()).subtract(b.pos())))
+				return pos;
+			delta=offset;
+		}
+		return delta==null?pos:pos.add(delta);
+	}
+
+	private static void label(Map<Long,String> labels,BlockPos pos,String name) {
+		var previous=labels.putIfAbsent(pos.asLong(),name.strip());
+		if (previous!=null && !previous.strip().equals(name.strip()))
+			throw new IllegalArgumentException("移动后存在同址异名路口");
+		if (labels.size()>256) throw new IllegalArgumentException("路口名超过 256 个");
 	}
 
 	static int length(Point from,Point to) {
 		return Math.abs(from.pos().getX()-to.pos().getX())+Math.abs(from.pos().getZ()-to.pos().getZ());
 	}
 
-	int leg() { return selected<0?-1:Math.min(selected,points.size()-2); }
+	/** Preserve every connected arm, even where two spans cross without a control point. */
+	static void protectJunctions(List<Point> before,List<Point> after,Set<BlockPos> locks) {
+		for (var pos:locks) {
+			int required=arms(before,pos);
+			if (required!=0 && (required & arms(after,pos))!=required)
+				throw new IllegalArgumentException("此操作会断开路口 "+pos.toShortString()+"，请在路口外插点调整");
+		}
+	}
+
+	private static int arms(List<Point> points,BlockPos pos) {
+		int result=0;
+		for (int i=0;i+1<points.size();i++) {
+			Point a=points.get(i),b=points.get(i+1);
+			if (b.branchStart()) continue;
+			var corner=RouteCanvas.bend(a,b,false);
+			result|=arms(a.pos(),corner,pos) | arms(corner,b.pos(),pos);
+		}
+		return result;
+	}
+
+	// Bits 0/1 are -X/+X, bits 2/3 are -Z/+Z. A slope can only join at a control point.
+	private static int arms(BlockPos a,BlockPos b,BlockPos pos) {
+		if (a.getY()==b.getY() ? a.getY()!=pos.getY() : !a.equals(pos) && !b.equals(pos)) return 0;
+		boolean x=a.getX()!=b.getX();
+		if (x ? pos.getZ()!=a.getZ() : pos.getX()!=a.getX()) return 0;
+		int u=x?a.getX():a.getZ(),v=x?b.getX():b.getZ(),p=x?pos.getX():pos.getZ();
+		int low=Math.min(u,v),high=Math.max(u,v);
+		if (p<low || p>high) return 0;
+		int mask=(low<p?1:0) | (p<high?2:0);
+		return x?mask:mask<<2;
+	}
+
+	int leg() { return selected<0?-1:end(selected)?selected-1:selected; }
 
 	String presetAt(int i) {
 		return choices.getOrDefault(SEGMENT+i,preset);
@@ -154,7 +248,7 @@ final class RouteDraft {
 	// Auto-detected junctions are stored against a column along the selected route.
 	Copy copy() {
 		if (leg()<0) throw new IllegalArgumentException("请先选择路段或一组连续的控制点");
-		if (group.size()>1 && group.last()-group.first()+1!=group.size())
+		if (!continuous())
 			throw new IllegalArgumentException("请只选择相邻的控制点");
 		int first=group.size()>1 ? group.first() : leg();
 		int last=group.size()>1 ? group.last() : first+1;
@@ -168,7 +262,12 @@ final class RouteDraft {
 				if (along(p,a,b)) junctions.put(named.getKey(),named.getValue());
 			}
 		}
-		return new Copy(gauge,List.copyOf(points.subList(first,last+1)),List.copyOf(presets),Map.copyOf(junctions));
+		var slice=new ArrayList<>(points.subList(first,last+1));
+		var entry=slice.get(0);
+		if (entry.branchStart()) slice.set(0,new Point(entry.pos(),false,entry.xFirst(),""));
+		if (slice.stream().anyMatch(Point::branchStart))
+			throw new IllegalArgumentException("请只选择同一条主线或支线上的连续路段");
+		return new Copy(gauge,List.copyOf(slice),List.copyOf(presets),Map.copyOf(junctions));
 	}
 
 	private static boolean along(BlockPos p, Point start, Point end) {
@@ -216,15 +315,14 @@ final class RouteDraft {
 				station|=end.station();
 				if (station && !junction.isEmpty()) throw new IllegalArgumentException("车站和路口不能重叠");
 			}
+			if (!junction.isEmpty()) label(labels,pos,junction);
 			result.add(new Point(pos,station,source.xFirst(),junction));
 		}
 		copy.names().forEach((key,name)->{
 			BlockPos pos=BlockPos.fromLong(key).add(delta);
 			if (!valid.test(pos)) throw new IllegalArgumentException("路口超出世界边界或高度范围");
-			var existing=labels.putIfAbsent(pos.asLong(),name);
-			if (existing!=null && !existing.equals(name)) throw new IllegalArgumentException("粘贴位置存在同址异名路口");
+			label(labels,pos,name);
 		});
-		if (labels.size()>256) throw new IllegalArgumentException("粘贴后路口名过多");
 		for (int i=0;i<copy.presets().size();i++) {
 			String id=copy.presets().get(i);
 			if (!id.equals(preset)) versions.put(SEGMENT+(first+i),id);
@@ -243,7 +341,7 @@ final class RouteDraft {
 	void insert(BlockPos pos,int at) {
 		boolean xFirst=at==0 || points.get(at-1).xFirst();
 		for (int i=points.size()-2;i>=at;i--) shift(i,i+1);
-		if (at>0 && at<points.size() && choices.containsKey(SEGMENT+(at-1)))
+		if (at>0 && !end(at-1) && choices.containsKey(SEGMENT+(at-1)))
 			choices.put(SEGMENT+at,choices.get(SEGMENT+(at-1)));
 		points.add(at,new Point(pos,false,xFirst,""));
 		select(at,false);
@@ -256,13 +354,137 @@ final class RouteDraft {
 
 	void delete() {
 		if (group.isEmpty()) return;
-		int first=group.first();
-		for (int i:group.descendingSet()) {
-			int last=points.size()-1;
-			if (last>0) choices.remove(SEGMENT+Math.min(i,last-1));
-			for (int j=i+1;j<last;j++) shift(j,j-1);
-			names.remove(points.remove(i).pos().asLong());
+		var remove=new TreeSet<>(group);
+		for (int i=1;i<points.size();i++) if (points.get(i).branchStart()) {
+			int last=i;
+			while (!end(last)) last++;
+			if (remove.subSet(i+1,true,last,true).size()==last-i) remove.add(i);
+			else if (remove.contains(i) || remove.contains(owner(i)))
+				throw new IllegalArgumentException("仍有支线连接此点，请先选中并删除对应支线");
 		}
+		var remaining=new ArrayList<>(points);
+		for (int i:remove.descendingSet()) remaining.remove(i);
+		new Draft(route,preset,gauge,remaining,choices,names).validateBranches();
+		int first=group.first();
+		for (int i:remove.descendingSet()) {
+			int last=points.size()-1;
+			if (last>0) choices.remove(SEGMENT+(end(i)?i-1:i));
+			for (int j=i+1;j<last;j++) shift(j,j-1);
+			points.remove(i);
+		}
+		names.keySet().removeIf(key->!onRoute(BlockPos.fromLong(key)));
 		select(Math.min(first,points.size()-1),false);
+	}
+
+	private boolean onRoute(BlockPos pos) {
+		for (int i=0;i<points.size();i++) {
+			if (points.get(i).pos().equals(pos)) return true;
+			if (!end(i) && along(pos,points.get(i),points.get(i+1))) return true;
+		}
+		return false;
+	}
+
+	/** Stage a split and a new strand together. Rejection must also preserve the old selection. */
+	void drawSnapped(int source,boolean branch,BlockPos elbow,BlockPos target,int targetLeg,Predicate<BlockPos> valid) {
+		if (targetLeg>=0) {
+			if (targetLeg>=points.size()-1 || end(targetLeg))
+				throw new IllegalArgumentException("吸附路段已改变，请重新选择");
+			var a=points.get(targetLeg);
+			var b=points.get(targetLeg+1);
+			if (!a.pos().equals(target) && !b.pos().equals(target)) {
+				if (!along(target,a,b) || sameColumn(target,a.pos()) || sameColumn(target,b.pos()))
+					throw new IllegalArgumentException("吸附位置不在所选路段上");
+				var staged=new RouteDraft();
+				staged.load(snapshot());
+				staged.insert(target,targetLeg+1);
+				staged.draw(source>targetLeg?source+1:source,branch,elbow,target,valid);
+				load(staged.snapshot());
+				select(staged.selected,false);
+				return;
+			}
+		}
+		draw(source,branch,elbow,target,valid);
+	}
+
+	private static boolean sameColumn(BlockPos a,BlockPos b) {
+		return a.getX()==b.getX() && a.getZ()==b.getZ();
+	}
+
+	/** The duplicate anchor only exists once the first branch edge is drawn. */
+	void draw(int source,boolean branch,BlockPos elbow,BlockPos target,Predicate<BlockPos> valid) {
+		checkStroke(source,branch,elbow,target,valid);
+		if (source<0) { insert(target,0); return; }
+		if (branch) {
+			BlockPos p=points.get(source).pos();
+			source=points.size();
+			points.add(new Point(p,false,true,"",true));
+		}
+		if (elbow!=null) insert(elbow,++source);
+		insert(target,source+1);
+	}
+
+	void checkStroke(int source,boolean branch,BlockPos elbow,BlockPos target,Predicate<BlockPos> valid) {
+		if (!valid.test(target) || elbow!=null && !valid.test(elbow)) throw new IllegalArgumentException("落点越界");
+		if (points.size()+(branch?2:1)+(elbow==null?0:1)>256) throw new IllegalArgumentException("控制点超过 256 个");
+		if (source==-1 && points.isEmpty() && !branch) return;
+		if (source<0 || source>=points.size() || !branch && !end(source))
+			throw new IllegalArgumentException("请从线路末端续画，或从已有控制点新建支线");
+		Point start=points.get(source);
+		BlockPos p=start.pos(),next=elbow==null?target:elbow;
+		if (!straight(p,next) || elbow!=null && (!straight(elbow,target)
+				|| (p.getX()==next.getX())==(elbow.getX()==target.getX())))
+			throw new IllegalArgumentException("请沿 X 或 Z 方向选择下一格");
+		if (branch && (start.station() || points.size()<2)) throw new IllegalArgumentException("请从已有线路的非车站控制点分支");
+		checkArm(p,next);
+		if (elbow!=null) checkArm(elbow,target);
+	}
+
+	// Compare the entire proposed arm with both parts of each legacy elbow. A
+	// single point of contact is allowed. Retracing even part of a track is not.
+	private void checkArm(BlockPos from,BlockPos to) {
+		boolean x=from.getX()!=to.getX();
+		for (int i=0;i+1<points.size();i++) {
+			Point a=points.get(i),b=points.get(i+1);
+			if (b.branchStart()) continue;
+			BlockPos turn=RouteCanvas.bend(a,b,false);
+			BlockPos exit=turn.equals(a.pos())?b.pos():turn;
+			if (turnsAtStation(a,exit,from,to,x) || turnsAtStation(b,turn,from,to,x))
+				throw new IllegalArgumentException("站区必须保持直线");
+			if (overlap(from,to,a.pos(),turn,x) || overlap(from,to,turn,b.pos(),x))
+				throw new IllegalArgumentException("此方向已有线路，请换方向或切换折线顺序");
+		}
+	}
+
+	private static boolean turnsAtStation(Point point,BlockPos adjacent,BlockPos from,BlockPos to,boolean x) {
+		return point.station() && arms(from,to,point.pos())!=0
+			&& x!=(adjacent.getX()!=point.pos().getX());
+	}
+
+	private static boolean overlap(BlockPos from,BlockPos to,BlockPos a,BlockPos b,boolean x) {
+		if (x ? a.getZ()!=from.getZ() || b.getZ()!=from.getZ() : a.getX()!=from.getX() || b.getX()!=from.getX())
+			return false;
+		int u=x?from.getX():from.getZ(),v=x?to.getX():to.getZ();
+		int l=x?a.getX():a.getZ(),r=x?b.getX():b.getZ();
+		if (Math.max(Math.min(u,v),Math.min(l,r))>=Math.min(Math.max(u,v),Math.max(l,r))) return false;
+		// Distinct levels are independent. For slopes only a common endpoint is
+		// certain on the client; the surveyed profile is checked by the server.
+		return from.equals(a) || from.equals(b) || to.equals(a) || to.equals(b)
+			|| from.getY()==to.getY() && a.getY()==b.getY() && from.getY()==a.getY();
+	}
+
+	private static boolean straight(BlockPos a,BlockPos b) {
+		return (a.getX()==b.getX()) != (a.getZ()==b.getZ());
+	}
+
+	void detour(int first,int last,BlockPos delta,Predicate<BlockPos> valid) {
+		var result=Orthogonal.detour(points,first,last,delta);
+		if (result.size()==points.size()) return;
+		if (result.size()>256 || result.stream().anyMatch(p->!valid.test(p.pos())))
+			throw new IllegalArgumentException("绕行超出边界或控制点上限");
+		insert(result.get(last+1).pos(),last);
+		insert(result.get(first+1).pos(),first+1);
+		points.clear();
+		points.addAll(result);
+		select(first+1,true);
 	}
 }

@@ -31,6 +31,10 @@ class RoutePlannerTest {
 		return new Point(new BlockPos(x, 64, z), false, true, "");
 	}
 
+	private static Point branch(Point at) {
+		return new Point(at.pos(), false, true, "", true);
+	}
+
 	private static Draft draft(int width, Map<String, String> choices, Point... points) {
 		return new Draft("试验线", "default", width, List.of(points), choices, Map.of());
 	}
@@ -86,6 +90,75 @@ class RoutePlannerTest {
 				assertTrue(cells.get(hopper).state().isOf(Blocks.HOPPER));
 				assertTrue(p.filters().contains(new Filter(hopper, List.of("南湖直行", "南湖左转", "南湖右转").get(n))));
 			}
+		}
+	}
+
+	@Test void severalBranchesAndASubBranchShareTheirParentMachines() {
+		Point a = point(0, 0), b = point(40, 0);
+		var path = List.of(point(0,-40), a, point(0,40),
+				branch(a), b, point(80,0), branch(a), point(-40,0), branch(b), point(40,40));
+		var route = new Draft("路网", "default", 0, path, Map.of(), Map.of(a.pos().asLong(),"南湖", b.pos().asLong(),"东湖"));
+		var result = plan(PLAIN, route);
+		var cells = valid(result);
+		assertEquals(List.of(a.pos(), b.pos()), result.junctions());
+		assertEquals(24, result.filters().size());
+		assertEquals(Set.of(81,162,203), route.centerBreaks());
+		assertEquals(244, result.centers().size());
+		for (int start : route.centerBreaks()) {
+			assertEquals(start == 203 ? b.pos() : a.pos(), result.centers().get(start));
+		}
+		assertFalse(cells.containsKey(point(20,40).pos().north()));
+		assertFalse(result.centers().contains(point(20,40).pos()));
+	}
+
+	@Test void parallelRunsAcrossABreakNeverMerge() {
+		Point a = point(0,0);
+		for (int width : new int[]{0,5,7}) {
+			var path = List.of(point(-40,0), a, point(0,-40), point(40,-40), branch(a), point(40,0));
+			var route = new Draft("两段东行", "default", width, path, Map.of(), Map.of(a.pos().asLong(),"南湖"));
+			var result = plan(PLAIN, route);
+			var cells = valid(result);
+			assertEquals(162, result.centers().size());
+			assertEquals(point(40,-40).pos(), result.centers().get(120));
+			assertEquals(a.pos(), result.centers().get(121));
+			assertEquals(point(40,0).pos(), result.centers().get(161));
+			assertFalse(cells.containsKey(point(40,-20).pos()));
+			assertFalse(cells.containsKey(point(65,-40).pos()));
+		}
+	}
+
+	@Test void branchPresetDoesNotReplaceParentMachineAndCanAddAStationAfterAnImplicitBend() {
+		Point anchor = point(0,0);
+		var station = new Point(point(44,42).pos(), true, true, "");
+		var path = List.of(point(0,-40), anchor, point(0,40), branch(anchor), station, point(44,76));
+		var route = new Draft("车站支线", "default", 0, path,
+				Map.of("@segment.3","branch","@segment.4","branch","STATION","车站"), Map.of(anchor.pos().asLong(),"东湖"));
+		var subset = defaults.stream().filter(t -> t.kind() != Kind.JUNCTION && t.kind() != Kind.TEE).toList();
+		var result = RoutePlanner.plan(route, Map.of("default",defaults,"branch",subset), PLAIN, 200000);
+		valid(result);
+		assertEquals(List.of(anchor.pos()), result.junctions());
+		assertEquals(12, result.filters().size());
+		assertTrue(result.stationStops().containsKey(station.pos().asLong()));
+		assertEquals(point(44,0).pos(), result.centers().get(81 + 44));
+		assertEquals(station.pos(), result.centers().get(81 + 44 + 42));
+	}
+
+	@Test void earlierStrandStillRequiresItsOwnBridgeLanding() {
+		Point a = new Point(point(0,-30).pos(), false, true, "南湖");
+		var route = draft(0, Map.of(), point(0,-60), a, point(0,24), branch(a), point(40,-30));
+		var result = plan((x,z) -> z < 0 || z > 28 ? 62 : 40, route);
+		assertTrue(result.issues().stream().anyMatch(i -> i.blocking() && i.pos().equals(point(0,29).pos())
+				&& i.reason().contains("手动延至")), result.issues()::toString);
+		assertTrue(result.extensionCost().isEmpty());
+		assertEquals(point(40,-30).pos(), result.centers().get(result.centers().size()-1));
+	}
+
+	@Test void branchNeedsAnExistingAnchorAndARealLeg() {
+		for (var route : List.of(
+				draft(0, Map.of(), point(0,0), point(40,0), branch(point(20,0)), point(20,40)),
+				draft(0, Map.of(), point(0,0), point(40,0), branch(point(0,0))),
+				draft(0, Map.of("@segment.1","default"), point(0,0), point(40,0), branch(point(0,0)), point(0,40)))) {
+			assertThrows(IllegalArgumentException.class, () -> plan(PLAIN, route));
 		}
 	}
 

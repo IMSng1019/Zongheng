@@ -25,6 +25,7 @@ final class Project {
 	transient Repair repair;
 	transient int repairOffset;
 	transient List<BlockPos> mapPath;
+	transient Set<Integer> mapBreaks;
 
 	boolean reviewed() {
 		return submitted!=null ? submitted : stage!=Stage.DRAFT && stage!=Stage.CANCELLED;

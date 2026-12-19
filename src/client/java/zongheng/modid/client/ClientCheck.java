@@ -8,6 +8,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
+import org.lwjgl.glfw.GLFW;
 import zongheng.modid.Model.*;
 import static zongheng.modid.Model.Action.*;
 import net.minecraft.client.gui.screen.TitleScreen;
@@ -84,6 +85,55 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				}
 				case 2 -> {
 					if (editor.lastReply()==null) return;
+					if (shortcuts==null) {
+						checkPen(mc.player.getBlockPos().up(2));
+						step=210;
+						wait=3;
+					} else step=212;
+				}
+				case 210 -> {
+					screenshot(mc,"editor-axes");
+					var cam=(MapCamera)field("cam");
+					var mid=mc.player.getBlockPos().up(2).north(7);
+					editor.mouseClicked(cam.px(mid),cam.py(mid),1);
+					editor.mouseReleased(cam.px(mid),cam.py(mid),1);
+					if (editor.draft().points().size()!=7 || !editor.draft().points().get(3).pos().equals(mid))
+						throw new IllegalStateException("右键中心线插点偏移 "+editor.draft().points());
+					step=211;
+					wait=2;
+				}
+				case 211 -> {
+					screenshot(mc,"editor-insert");
+					var cam=(MapCamera)field("cam");
+					var mid=editor.draft().points().get(3).pos();
+					click(cam.px(mid)+14,cam.py(mid)-25);
+					if (!(boolean)field("branch")) throw new IllegalStateException("快捷菜单没有进入支线绘制");
+					click(cam.px(mid.north(12)),cam.py(mid.north(12)));
+					editor.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);
+					var route=editor.draft();
+					if (!route.branched() || !route.points().get(7).pos().equals(mid) || !route.points().get(8).pos().equals(mid.north(12)))
+						throw new IllegalStateException("分支接点错误 "+route);
+					editor.send(PREVIEW);
+					step=213;
+					wait=5;
+				}
+				case 213 -> {
+					if (editor.lastReply()==null) return;
+					var cam=(MapCamera)field("cam");
+					var result=editor.lastReply().view();
+					var mid=editor.draft().points().get(3).pos();
+					if (result==null || !result.info().draft().equals(editor.draft()) || result.plan().centers().size()!=86 ||
+							!mid.equals(result.plan().centers().get(73)) || !result.plan().junctions().contains(mid))
+						throw new IllegalStateException("分支预览错误 "+editor.lastReply().message());
+					invoke("back");
+					if (editor.draft().branched() || editor.draft().points().size()!=7) throw new IllegalStateException("支线撤销错误");
+					Zongheng.LOGGER.info("纵横客户端测试 · 钢笔、折线吸附、横移、中心方块、取消、右键插点和新支线通过");
+					editor.newProject();
+					cam.orbit=false;
+					step=212;
+					wait=3;
+				}
+				case 212 -> {
 					editor.locate(mc.player.getBlockPos().up(2));
 					editor.mouseScrolled(editor.mapW/2.0,editor.height/2.0,0,-5.5);
 					int cx=editor.mapW/2,cy=editor.height/2;
@@ -116,7 +166,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					if (cam.zoom<16 || !cam.ground(editor.mapW/2,ToolScreen.HEADER+editor.mapH/2,end.getY()).equals(end))
 						throw new IllegalStateException("逐格视图未对准选中点");
 					var points=editor.draft().points();
-					var at=((RouteCanvas)field("canvas")).bend(points.get(0),points.get(1),false).south(2);
+					var at=RouteCanvas.bend(points.get(0),points.get(1),false).south(2);
 					cam.focus(at);
 					editor.mouseClicked(cam.px(at.east()),cam.py(at),2);
 					editor.mouseReleased(cam.px(at.east()),cam.py(at),2);
@@ -701,6 +751,64 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		var snap=canvas.snapToRoute(editor.lastReply().view(),cam.px(end),cam.py(end),false);
 		if (!end.equals(snap)) throw new IllegalStateException("中心线吸附失败");
 		Zongheng.LOGGER.info("纵横客户端测试 · 框选、复制粘贴、越界保护、套装和实际中心线吸附通过");
+	}
+
+	private void checkPen(BlockPos center) throws ReflectiveOperationException {
+		var cam=(MapCamera)field("cam");
+		cam.focus(center);
+		cam.orbit=true;
+		cam.zoom=4.25;
+		cam.layout(editor.mapW,editor.mapH);
+		editor.keyPressed(GLFW.GLFW_KEY_P,0,0);
+		var a=center.add(-20,0,9);
+		var b=center.add(-10,0,9);
+		var c=center.add(-10,0,-7);
+		var d=center.add(10,0,-7);
+		for (var p:java.util.List.of(a,b.south(2),c)) click(cam.px(p),cam.py(p));
+		if (editor.draft().points().size()!=3 || !editor.draft().points().get(1).pos().equals(b))
+			throw new IllegalStateException("钢笔未正交锁轴 "+editor.draft().points());
+		click(cam.px(a),cam.py(a));
+		if (editor.draft().points().size()!=5 || !editor.draft().points().get(3).pos().equals(c.west(10)))
+			throw new IllegalStateException("同层 L 形吸附错误 "+editor.draft().points());
+		invoke("back");
+		for (var p:java.util.List.of(d,d.south(16),d.south(16).east(10))) click(cam.px(p),cam.py(p));
+		editor.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);
+		var original=editor.draft();
+		if (original.points().size()!=6) throw new IllegalStateException("收笔后控制点错误 "+original.points());
+		var mid=c.east(10);
+		for (var point:java.util.List.of(mid.west(5),mid.east(5))) {
+			editor.mouseClicked(cam.px(point),cam.py(point),1);
+			editor.mouseReleased(cam.px(point),cam.py(point),1);
+		}
+		drag(cam,mid,mid.north(5),0,false);
+		if (editor.draft().points().size()!=10 || !editor.draft().points().get(4).pos().equals(mid.west(5).north(5)))
+			throw new IllegalStateException("拖动插点之间的线未形成绕行 "+editor.draft().points());
+		for (int i=0;i<3;i++) invoke("back");
+		if (!editor.draft().equals(original)) throw new IllegalStateException("绕行撤销异常");
+		drag(cam,mid,mid.south(4),0,false);
+		var moved=editor.draft().points();
+		if (!moved.get(2).pos().equals(c.south(4)) || !moved.get(3).pos().equals(d.south(4)))
+			throw new IllegalStateException("横移错误 "+moved);
+		invoke("back");
+		drag(cam,d,d.add(3,0,4),0,false);
+		moved=editor.draft().points();
+		if (!moved.get(2).pos().equals(c.south(4)) || !moved.get(4).pos().equals(d.south(16).east(3)))
+			throw new IllegalStateException("中心方块联动错误 "+moved);
+		invoke("back");
+		drag(cam,mid,mid.north(5),0,true);
+		drag(cam,mid,mid.north(5),1,false);
+		if (!editor.draft().equals(original)) throw new IllegalStateException("取消拖动或右键平移造成了编辑");
+		cam.focus(center);
+		click(cam.px(d),cam.py(d));
+	}
+
+	private void drag(MapCamera cam,BlockPos from,BlockPos to,int button,boolean cancel) {
+		double x=cam.sx(from.getX(),from.getZ()),y=cam.sy(from.getX(),from.getY(),from.getZ());
+		double u=cam.sx(to.getX(),to.getZ()),v=cam.sy(to.getX(),to.getY(),to.getZ());
+		editor.mouseClicked(x,y,button);
+		editor.mouseDragged(u,v,button,u-x,v-y);
+		if (cancel) editor.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);
+		editor.mouseReleased(u,v,button);
 	}
 
 	private void checkBlockDrag(MapCamera cam,BlockPos end) throws ReflectiveOperationException {

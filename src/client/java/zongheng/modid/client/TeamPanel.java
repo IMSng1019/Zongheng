@@ -99,7 +99,11 @@ final class TeamPanel {
 		boolean available=p.stage()==READY || p.stage()==PAUSED;
 		e.paragraph("承包人负责勘察和清障。各段交付后，发起人统一复核开工。",MUTED);
 		e.label("已交付 "+team.contracts().stream().filter(Contract::complete).count()+" / "+team.contracts().size(),TEAL);
-		e.pair("上一段",()->segment=Math.max(0,segment-1),"下一段",()->segment=Math.min(points.size()-2,segment+1));
+		e.pair("上一段",()->{
+			if (segment>0) segment-=points.get(segment).branchStart()?2:1;
+		},"下一段",()->{
+			if (segment<points.size()-2) segment+=points.get(segment+2).branchStart()?2:1;
+		});
 		e.row("第 "+(segment+1)+" 段 · 定位起点",()->e.locate(points.get(segment).pos()));
 		e.row("至 "+points.get(segment+1).pos().toShortString(),()->e.locate(points.get(segment+1).pos()));
 		var contract=team.contracts().stream().filter(c->c.segment()==segment).findFirst().orElse(null);

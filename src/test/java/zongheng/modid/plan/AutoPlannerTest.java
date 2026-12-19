@@ -93,6 +93,28 @@ class AutoPlannerTest {
 		assertEquals(5,gentle.rise());
 	}
 
+	@Test void branchBreakHasNoDistanceGradeOrPresetOfItsOwn() {
+		var anchor = new Point(p(0,0).pos(),false,true,"东湖");
+		var high = new Point(new BlockPos(0,69,45),false,true,"");
+		var branch = new Point(anchor.pos(),false,true,"",true);
+		var draft = new Draft("支线","default",0,List.of(p(0,-40),anchor,high,branch,p(35,0)),
+				Map.of("@segment.3","extra"),Map.of());
+		var options = AutoPlanner.search(draft,catalog,FLAT,40000,125);
+		assertEquals(5,options.size());
+		for (var option : options) {
+			assertEquals(120,option.length());
+			assertEquals(5,option.rise());
+			assertEquals(draft.points(),option.draft().points());
+			assertEquals("extra",option.draft().segment(3));
+			assertFalse(option.draft().choices().containsKey("@segment.2"));
+			var plan = checked(option.draft(),FLAT);
+			assertEquals(high.pos(),plan.centers().get(85));
+			assertEquals(anchor.pos(),plan.centers().get(86));
+			assertEquals(12,plan.filters().size());
+		}
+		assertThrows(IllegalArgumentException.class,() -> AutoPlanner.search(draft,catalog,FLAT,40000,124));
+	}
+
 	@Test void unknownOrForbiddenTerrainIsNeverPresentedAsAFeasibleOption() {
 		var d=line(p(0,0),p(0,60));
 		for (Terrain t:List.of((Terrain)(x,z)->Terrain.UNKNOWN,new Terrain() {

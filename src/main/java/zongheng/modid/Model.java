@@ -7,8 +7,47 @@ import java.util.Map;
 import java.util.Set;
 
 public final class Model {
-	public record Point(BlockPos pos, boolean station, boolean xFirst, String junction) {}
+	// A branch starts at an existing control point. No edge runs from the previous terminus to this point.
+	public record Point(BlockPos pos, boolean station, boolean xFirst, String junction, boolean branchStart) {
+		public Point(BlockPos pos, boolean station, boolean xFirst, String junction) {
+			this(pos,station,xFirst,junction,false);
+		}
+	}
+
+	public static int centerOffset(List<Point> points,int index) {
+		int n=0;
+		for (int i=1;i<=index;i++) {
+			BlockPos a=points.get(i-1).pos(), b=points.get(i).pos();
+			n+=points.get(i).branchStart()?1:Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ());
+		}
+		return n;
+	}
+
 	public record Draft(String title, String preset, int width, List<Point> points, Map<String,String> choices, Map<Long,String> names) {
+		public boolean branched() { return points.stream().anyMatch(Point::branchStart); }
+
+		public Set<Integer> centerBreaks() {
+			var starts=new java.util.TreeSet<Integer>();
+			for (int i=1;i<points.size();i++) if (points.get(i).branchStart()) starts.add(centerOffset(points,i));
+			return starts;
+		}
+
+		public void validateBranches() {
+			var visited=new java.util.HashSet<BlockPos>();
+			int start=0;
+			for (int i=0;i<points.size();i++) {
+				Point p=points.get(i);
+				if (p.branchStart()) {
+					if (i-start<2 || i+1==points.size() || !visited.contains(p.pos()))
+						throw new IllegalArgumentException("支线必须从已有控制点出发，主线和每条支线至少保留两点");
+					if (p.station() || p.junction()!=null && !p.junction().isEmpty())
+						throw new IllegalArgumentException("请在原控制点设置路口，支线起点不能重复设站或路口");
+					start=i;
+				}
+				visited.add(p.pos());
+			}
+		}
+
 		public String segment(int start) {
 			return choices.getOrDefault("@segment."+start,preset);
 		}
@@ -21,7 +60,7 @@ public final class Model {
 				String key=entry.getKey();
 				if (!key.startsWith("@segment.")) continue;
 				int index=Integer.parseInt(key.substring(9));
-				if (index<0 || index>=points.size()-1 || !key.equals("@segment."+index) || entry.getValue().isBlank())
+				if (index<0 || index>=points.size()-1 || points.get(index+1).branchStart() || !key.equals("@segment."+index) || entry.getValue().isBlank())
 					throw new IllegalArgumentException("无效的分段套装");
 				ids.add(entry.getValue());
 				segments++;
@@ -101,7 +140,15 @@ public final class Model {
 		}
 	}
 	public record Line(Summary info,List<BlockPos> path,Map<Long,String> cities,List<BlockPos> junctions,
-			List<BlockPos> faults,int faultCount,List<BlockPos> jams,String traffic) {}
+			List<BlockPos> faults,int faultCount,List<BlockPos> jams,String traffic,Set<Integer> pathBreaks) {
+		public Line {
+			pathBreaks=pathBreaks==null?Set.of():Set.copyOf(pathBreaks);
+		}
+		public Line(Summary info,List<BlockPos> path,Map<Long,String> cities,List<BlockPos> junctions,
+				List<BlockPos> faults,int faultCount,List<BlockPos> jams,String traffic) {
+			this(info,path,cities,junctions,faults,faultCount,jams,traffic,Set.of());
+		}
+	}
 	public record Member(String id,String name,String role,int given,int used,boolean self) {}
 	public record Contract(int segment,String member,boolean complete) {}
 	public record Repair(String token,List<Cell> cells,Map<String,Integer> cost,List<Issue> manual,int remaining) {}

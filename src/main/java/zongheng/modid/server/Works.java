@@ -451,6 +451,7 @@ public final class Works implements AutoCloseable {
 				d.choices().size()<=287 && d.choices().values().stream().allMatch(v->v.length()<=128) &&
 				d.choices().keySet().stream().allMatch(v->v.length()<=48) && d.names().values().stream().allMatch(s->s.length()<=40),
 				"标题、控制点或模板选择超限");
+			d.validateBranches();
 			var versions=d.presets();
 			long length=0;
 			for (int i=0;i<d.points().size();i++) {
@@ -458,7 +459,7 @@ public final class Works implements AutoCloseable {
 				var pos=point.pos();
 				ensure(point.junction()==null || point.junction().length()<=40,"路口名过长");
 				ensure(!actor.getServerWorld().isOutOfHeightLimit(pos) && actor.getServerWorld().getWorldBorder().contains(pos),"坐标超出世界");
-				if (i>0) length+=d.points().get(i-1).pos().getManhattanDistance(pos);
+				if (i>0 && !point.branchStart()) length+=d.points().get(i-1).pos().getManhattanDistance(pos);
 			}
 			ensure(length<=config.maxLength,"路线过长，请分段");
 			design=true;

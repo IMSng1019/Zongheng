@@ -89,21 +89,25 @@ final class Site implements Terrain {
 		routing=true;
 		List<Point> points=p.draft.points();
 		for (int n=1;n<points.size();n++) {
+			if (points.get(n).branchStart()) continue;
 			var a=points.get(n-1);
 			BlockPos from=a.pos(), to=points.get(n).pos();
 			int y=(Math.abs(to.getX()-from.getX())>=Math.abs(to.getZ()-from.getZ()))==a.xFirst()?to.getY():from.getY();
 			var corner=a.xFirst()?new BlockPos(to.getX(),y,from.getZ()):new BlockPos(from.getX(),y,to.getZ());
 			if (same(from,corner)) corner=from;
 			if (same(to,corner)) corner=to;
-			line(from,corner,n==1,n==points.size()-1 && same(corner,to));
-			line(corner,to,n==1 && same(from,corner),n==points.size()-1);
+			boolean last=n==points.size()-1 || points.get(n+1).branchStart();
+			line(from,corner,n==1,last && same(corner,to));
+			line(corner,to,n==1 && same(from,corner),last);
 		}
 		if (auto) widen(points);
 		for (Project other:projects) {
 			if (other.active() && !other.id.equals(p.id) && other.dimension.equals(p.dimension)) reserved.add(other.index());
 			if (!compatible(other)) continue;
 			List<BlockPos> centers=other.plan.centers();
+			var breaks=other.draft.centerBreaks();
 			for (int n=1;n<centers.size();n++) {
+				if (breaks.contains(n)) continue;
 				BlockPos a=centers.get(n-1),b=centers.get(n);
 				if (a.getY()!=b.getY() || a.getManhattanDistance(b)!=1) continue;
 				Direction dir=Direction.fromVector(b.getX()-a.getX(),0,b.getZ()-a.getZ());
@@ -118,12 +122,14 @@ final class Site implements Terrain {
 	private void widen(List<Point> points) {
 		optionalStart=columns.size();
 		int length=0;
-		for(int n=1;n<points.size();n++) length+=points.get(n-1).pos().getManhattanDistance(points.get(n).pos());
+		for(int n=1;n<points.size();n++) if (!points.get(n).branchStart())
+			length+=points.get(n-1).pos().getManhattanDistance(points.get(n).pos());
 		int radius=length>3000?8:16;
 		if(columns.size()>260000) throw new IllegalArgumentException("智能选线采样超限，请分段规划");
 		var sampled=new HashSet<Long>();
 		for(var pos:columns) sampled.add(pos.asLong());
 		for(int n=1;n<points.size();n++) {
+			if(points.get(n).branchStart()) continue;
 			var a=points.get(n-1).pos();
 			var b=points.get(n).pos();
 			for(boolean xFirst:new boolean[]{true,false}) {

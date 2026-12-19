@@ -40,7 +40,9 @@ public final class RoutePlanner {
 		}
 	}
 
-	private record Leg(BlockPos a, BlockPos b, Direction dir, int run, String preset) {}
+	// Strand is the control index at which this continuous path starts.
+	// Different strands share junctions and the bill, never a slope or a span.
+	private record Leg(BlockPos a, BlockPos b, Direction dir, int run, String preset, int strand) {}
 
 	boolean bridgeAt(BlockPos p) {
 		int ground = out.ground(p);
@@ -114,6 +116,7 @@ public final class RoutePlanner {
 	}
 
 	static RoutePlanner prepare(Draft draft, Map<String,List<Template>> templates, Terrain terrain, int maxCells) {
+		draft.validateBranches();
 		if (!templates.keySet().containsAll(draft.presets())) throw new IllegalArgumentException("缺少分段套装版本");
 		List<String> segments = new ArrayList<>();
 		for (int i=0; i+1<draft.points().size(); i++) segments.add(draft.segment(i));
@@ -166,8 +169,14 @@ public final class RoutePlanner {
 		result.merge("minecraft:name_tag", 23 * plan.filters().size() * sign, Integer::sum);
 	}
 
-	void suggest(BlockPos target, boolean first, int distance, boolean bend) {
+	void suggest(BlockPos end, BlockPos target, boolean first, int distance, boolean bend) {
 		int index = first ? 0 : draft.points().size() - 1;
+		// The editor's one-click extension operates on the outer two controls.
+		// For an earlier strand expose the correct bank, never move a different end.
+		if (!draft.points().get(index).pos().equals(end)) {
+			out.error(target, "桥端 " + end.toShortString() + " 悬空，请手动延至 " + target.toShortString());
+			return;
+		}
 		boolean ramp = draft.points().get(index).pos().getY() != target.getY();
 		if (ramp || bend) inserted.add(index);
 		String reason = (first ? "起点" : "终点") + "桥端悬空，建议延至 " + target.toShortString()
@@ -194,20 +203,23 @@ public final class RoutePlanner {
 			out.error(points.isEmpty() ? BlockPos.ORIGIN : points.get(0).pos(), "至少需要起点和终点");
 			return out.finish();
 		}
+		int strand = 0;
 		for (int i = 0; i < points.size(); i++) {
 			Point p = points.get(i);
+			if (p.branchStart()) strand = i;
 			BlockPos a = p.pos();
 			if (p.station()) stations.add(a);
 			if (p.junction() != null && !p.junction().isEmpty()) names.put(a, p.junction().strip());
 			if (i + 1 == points.size()) break;
+			if (points.get(i + 1).branchStart()) continue;
 			BlockPos b = points.get(i + 1).pos();
 			if (a.getX() != b.getX() && a.getZ() != b.getZ()) {
 				int dx = Math.abs(b.getX() - a.getX()), dz = Math.abs(b.getZ() - a.getZ());
 				int y = (dx >= dz) == p.xFirst() ? b.getY() : a.getY();
 				BlockPos bend = p.xFirst() ? new BlockPos(b.getX(), y, a.getZ()) : new BlockPos(a.getX(), y, b.getZ());
-				addLeg(a, bend, segments.get(i));
-				addLeg(bend, b, segments.get(i));
-			} else addLeg(a, b, segments.get(i));
+				addLeg(a, bend, segments.get(i), strand);
+				addLeg(bend, b, segments.get(i), strand);
+			} else addLeg(a, b, segments.get(i), strand);
 		}
 		for (var pair : links.entrySet()) {
 			BlockPos p = pair.getKey();
@@ -237,11 +249,13 @@ public final class RoutePlanner {
 			// Adjacent legs share a block, not an interval. A rising leg
 			// needs its low cell for the first unit of grade. Transfer that
 			// cell from the preceding level run or uphill cap exactly once.
+			boolean first = i == 0 || legs.get(i - 1).strand != leg.strand;
+			boolean last = i + 1 == legs.size() || legs.get(i + 1).strand != leg.strand;
 			boolean rising = leg.b.getY() > leg.a.getY();
-			boolean nextRises = i + 1 < legs.size() && legs.get(i + 1).b.getY() > leg.b.getY();
-			boolean previousRises = i > 0 && legs.get(i - 1).a.getY() < leg.a.getY();
-			if (start == 0 && i > 0 && !rising && !previousRises) start++;
-			if (end == leg.run && (nextRises || rising && i + 1 < legs.size())) end--;
+			boolean nextRises = !last && legs.get(i + 1).b.getY() > leg.b.getY();
+			boolean previousRises = !first && legs.get(i - 1).a.getY() < leg.a.getY();
+			if (start == 0 && !first && !rising && !previousRises) start++;
+			if (end == leg.run && (nextRises || rising && !last)) end--;
 			if (leg.a.getY() != leg.b.getY()) {
 				span.slope(leg.a.offset(leg.dir, start), leg.dir, end - start + 1, leg.b.getY() - leg.a.getY(),
 						end == leg.run, start == 0);
@@ -250,11 +264,12 @@ public final class RoutePlanner {
 				for (int j = start; j <= end + 1; j++) {
 					if (j <= end && !reserved.contains(leg.a.offset(leg.dir, j))) continue;
 					if (run < j) span.flat(leg.a.offset(leg.dir, run), leg.dir, j - run,
-							i == 0 && run == 0, i == legs.size() - 1 && j > leg.run);
+							i == 0 && run == 0 && links.get(leg.a).size() == 1,
+							last && j > leg.run && links.get(leg.b).size() == 1);
 					run = j + 1;
 				}
 			}
-			for (int n = i == 0 ? 0 : 1; n <= leg.run; n++) {
+			for (int n = first ? 0 : 1; n <= leg.run; n++) {
 				BlockPos base = leg.a.offset(leg.dir, n);
 				// Slope samples cover only the free span. Its reserved end
 				// (bend, station or junction) lies entirely at the exit level.
@@ -275,7 +290,7 @@ public final class RoutePlanner {
 		return out.finish();
 	}
 
-	private void addLeg(BlockPos a, BlockPos b, String preset) {
+	private void addLeg(BlockPos a, BlockPos b, String preset, int strand) {
 		long dx = (long)b.getX() - a.getX(), dz = (long)b.getZ() - a.getZ();
 		long run = Math.abs(dx) + Math.abs(dz);
 		if (run == 0) {
@@ -286,10 +301,13 @@ public final class RoutePlanner {
 		length += (int)run;
 		Direction d = dx == 0 ? (dz > 0 ? Direction.SOUTH : Direction.NORTH) : (dx > 0 ? Direction.EAST : Direction.WEST);
 		Leg previous = legs.isEmpty() ? null : legs.get(legs.size() - 1);
-		if (previous != null && previous.preset.equals(preset) && previous.dir == d && previous.a.getY() == a.getY() && a.getY() == b.getY()) {
-			legs.set(legs.size() - 1, new Leg(previous.a, b, d, previous.run + (int)run, preset));
-		} else legs.add(new Leg(a, b, d, (int)run, preset));
-		localPresets.put(a, preset);
+		boolean newStrand = previous == null || previous.strand != strand;
+		if (!newStrand && previous.preset.equals(preset) && previous.dir == d && previous.a.getY() == a.getY() && a.getY() == b.getY()) {
+			legs.set(legs.size() - 1, new Leg(previous.a, b, d, previous.run + (int)run, preset, strand));
+		} else legs.add(new Leg(a, b, d, (int)run, preset, strand));
+		// A branch can use a different preset without replacing its parent junction.
+		if (newStrand) localPresets.putIfAbsent(a, preset);
+		else localPresets.put(a, preset);
 		localPresets.putIfAbsent(b, preset);
 		link(a, d);
 		link(b, d.getOpposite());

@@ -52,9 +52,12 @@ final class Catalog {
 			for (BlockPos pos:p.plan.junctions()) anchors.add(pos.asLong());
 			var path=new ArrayList<BlockPos>();
 			var all=p.plan.centers();
+			var breaks=p.draft.centerBreaks();
+			var mapBreaks=new HashSet<Integer>();
 			for (int i=0;i<all.size();i++) {
 				var at=all.get(i);
-				if (i>0 && i+1<all.size() && !anchors.contains(at.asLong())) {
+				if (breaks.contains(i)) mapBreaks.add(path.size());
+				if (i>0 && i+1<all.size() && !breaks.contains(i) && !breaks.contains(i+1) && !anchors.contains(at.asLong())) {
 					var prev=all.get(i-1);
 					var next=all.get(i+1);
 					if (at.getY()==prev.getY() && at.getY()==next.getY() &&
@@ -64,9 +67,10 @@ final class Catalog {
 				path.add(at);
 			}
 			p.mapPath=List.copyOf(path);
+			p.mapBreaks=Set.copyOf(mapBreaks);
 		}
 		return new Line(p.info(user),p.mapPath,stations,p.plan.junctions(),
 			p.faults.stream().limit(128).map(BlockPos::fromLong).toList(),p.faults.size(),
-			JunctionControl.jams(p),JunctionControl.status(p));
+			JunctionControl.jams(p),JunctionControl.status(p),p.mapBreaks);
 	}
 }

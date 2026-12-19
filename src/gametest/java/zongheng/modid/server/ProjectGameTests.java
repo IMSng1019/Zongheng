@@ -17,6 +17,44 @@ public class ProjectGameTests implements FabricGameTest {
 	static Draft straight(BlockPos at,String preset,int width) {
 		return new Draft("复核",preset,width,List.of(new Point(at,false,true,""),new Point(at.south(8),false,true,"")),Map.of(),Map.of());
 	}
+
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=300)
+	public void branchSurveyAndContracts(TestContext t) {
+		var world=t.getWorld();
+		var at=t.getAbsolutePos(new BlockPos(1,1,1)).withY(201);
+		var owner=SurvivalGameTests.player(world,"BranchOwner",true,at);
+		var store=storage();
+		var config=new Config();
+		config.maxLength=24;
+		var draft=new Draft("三向冰道","default",5,List.of(
+			new Point(at.west(8),false,true,""),new Point(at,false,true,""),
+			new Point(at.east(8),false,true,""),new Point(at,false,true,"",true),
+			new Point(at.south(8),false,true,"")),Map.of(),Map.of());
+		var service=new Works(world.getServer(),config,store,id->owner);
+		service.receive(owner,new Request(Action.SAVE,"",0,draft,"",Map.of(),List.of()));
+		t.runAtEveryTick(()->{
+			service.tick();
+			if (store.data.projects.isEmpty()) return;
+			service.close();
+			var p=new Store(store.dir).data.projects.values().iterator().next();
+			t.assertTrue(p.draft.equals(draft) && p.plan.centers().size()==26 && p.plan.centers().get(17).equals(at),
+				"支线接点保存或里程不符");
+			var site=new Site(owner,p,config,List.of());
+			site.route();
+			t.assertTrue(site.probes.size()==27,"支线起点产生了额外勘察区间");
+			p.stage=Stage.READY;
+			try {
+				p.crew.manage(p,owner,"assign 2 "+p.owner,store);
+				throw new AssertionError("分包跨越主线终点和支线起点");
+			} catch (IllegalArgumentException expected) {
+				t.assertTrue(p.crew.contracts.isEmpty(),"分包校验失败后仍有记录");
+			}
+			p.crew.manage(p,owner,"assign 3 "+p.owner,store);
+			t.assertTrue(p.owner.equals(p.crew.contracts.get(3)),"有效支线无法分包");
+			t.complete();
+		});
+	}
+
 	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=450)
 	public void overlappingApplications(TestContext t) {
 		var world=t.getWorld();
