@@ -101,7 +101,47 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 						return;
 					}
 					screenshot(mc,"plan");
+					click(18+4*Math.min(47,(editor.mapW-12)/5),33);
+					step=80;
+					wait=4;
+				}
+				case 80 -> {
+					var cam=(MapCamera)field("cam");
+					var end=editor.draft().points().get(1).pos();
+					if (cam.zoom<16 || !cam.ground(editor.mapW/2,ToolScreen.HEADER+editor.mapH/2,end.getY()).equals(end))
+						throw new IllegalStateException("逐格视图未对准选中点");
+					var points=editor.draft().points();
+					var at=((RouteCanvas)field("canvas")).bend(points.get(0),points.get(1),false).south(2);
+					cam.focus(at);
+					editor.mouseClicked(cam.px(at.east()),cam.py(at),2);
+					editor.mouseReleased(cam.px(at.east()),cam.py(at),2);
+					var marker=(BlockPos)field("marker");
+					if (marker==null || !marker.equals(at.east())) throw new IllegalStateException("中键选格偏移 "+marker);
+					wait=4;
+					step++;
+				}
+				case 81 -> {
+					screenshot(mc,"blocks");
+					click(18+3*Math.min(47,(editor.mapW-12)/5),33);
+					step++;
+					wait=4;
+				}
+				case 82 -> {
+					screenshot(mc,"cells");
 					click(15,33);
+					wait=4;
+					step++;
+				}
+				case 83 -> {
+					screenshot(mc,"cells-3d");
+					click(18+3*Math.min(47,(editor.mapW-12)/5),33);
+					wait=4;
+					step++;
+				}
+				case 84 -> {
+					screenshot(mc,"blocks-3d");
+					invoke("fit");
+					editor.mouseScrolled(editor.mapW/2.0,editor.height/2.0,0,1.6);
 					step=4;
 					wait=4;
 				}
@@ -109,8 +149,6 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					if (shortcuts.tick(mc, editor)) passed(mc);
 				}
 				case 4 -> {
-					click(18+3*Math.min(47,(editor.mapW-10)/4),33);
-					editor.mouseScrolled(editor.mapW/2.0,editor.height/2.0,0,3);
 					editor.projection=true;
 					step=5;
 					wait=12;
@@ -161,6 +199,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					int x=cam.px(end),y=cam.py(end);
 					click(x,y);
 					if (((RouteDraft)field("edit")).restore(false)) throw new IllegalStateException("单击污染撤销栈");
+					checkBlockDrag(cam,end);
 					editor.mouseClicked(x,y-23,0);
 					editor.mouseDragged(x,y-36,0,0,-13);
 					if (editor.scene==null) throw new IllegalStateException("调高期间模型消失");
@@ -656,6 +695,20 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		Zongheng.LOGGER.info("纵横客户端测试 · 框选、复制粘贴、越界保护、套装和实际中心线吸附通过");
 	}
 
+	private void checkBlockDrag(MapCamera cam,BlockPos end) throws ReflectiveOperationException {
+		double x=cam.sx(end.getX(),end.getZ()),y=cam.sy(end.getX(),end.getY(),end.getZ());
+		double u=cam.sx(end.getX()+1,end.getZ()),v=cam.sy(end.getX()+1,end.getY(),end.getZ());
+		editor.mouseClicked(x,y,0);
+		editor.mouseDragged(x+.1,y,0,.1,0);
+		if ((boolean)field("estimating")) throw new IllegalStateException("格内微动触发重算");
+		editor.mouseDragged(u,v,0,u-x-.1,v-y);
+		editor.mouseReleased(u,v,0);
+		if (!end.east().equals(editor.draft().points().get(1).pos())) throw new IllegalStateException("逐格拖动偏移");
+		invoke("back");
+		if (!baseline.equals(editor.draft()) || (boolean)field("dirty")) throw new IllegalStateException("逐格拖动撤销失败");
+		Zongheng.LOGGER.info("纵横客户端测试 · 逐格放大、中键选轨、格内微动和 3D 单格平移撤销通过");
+	}
+
 	private void checkPicks(View view) throws ReflectiveOperationException {
 		var cam=(MapCamera)field("cam");
 		var method=Editor.class.getDeclaredMethod("snappable",double.class,double.class);
@@ -680,12 +733,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		testCam.layout(285,198);
 		testCam.focus(new BlockPos(41,70,41));
 		testCam.zoom=.8;
-		var collect=Blueprint.class.getDeclaredMethod("collect",MapCamera.class,int.class,int.class,Clip.class,boolean.class);
-		collect.setAccessible(true);
-		collect.invoke(scene,testCam,285,198,new Clip(),false);
-		var visible=Blueprint.class.getDeclaredField("visible");
-		visible.setAccessible(true);
-		var list=(java.util.List<?>)visible.get(scene);
+		var list=scene.collect(testCam,285,198,new Clip(),false,false);
 		if (list.size()>=6801 || !list.contains(bad)) throw new IllegalStateException("远景冲突被遗漏");
 		Zongheng.LOGGER.info("纵横客户端测试 · 四方向坡道选点正确，6801 格聚合到 {} 格，唯一冲突仍可见",list.size());
 	}

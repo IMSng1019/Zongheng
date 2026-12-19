@@ -9,6 +9,7 @@ import net.minecraft.util.math.Vec3d;
 import org.joml.Matrix4f;
 
 import java.util.Collection;
+import java.util.Set;
 
 final class MapCamera {
 	double x, y, z, zoom = 3;
@@ -129,18 +130,56 @@ final class MapCamera {
 		return px >= 0 && px < w && py >= ToolScreen.HEADER && py < ToolScreen.HEADER + h;
 	}
 
-	void grid(DrawContext g) {
+	boolean blockScale() {
+		return zoom >= 5;
+	}
+
+	boolean hidden(BlockPos p, Set<BlockPos> opaque) {
+		if (!opaque.contains(p.up())) return false;
+		if (!orbit) return true;
+		return opaque.contains(sa > 0 ? p.east() : p.west()) && opaque.contains(ca > 0 ? p.south() : p.north());
+	}
+
+	int surfaceStride() {
+		if (blockScale()) return 1;
+		return Math.max(1, (int)Math.ceil(Math.max(w, h / sb) / (112 * zoom)));
+	}
+
+	int surfaceRadius(boolean alongX, int stride) {
+		double extent = alongX ? Math.abs(ca)*w + Math.abs(sa)*h/sb : Math.abs(sa)*w + Math.abs(ca)*h/sb;
+		// Allow for elevated terrain in orbit, but never walk arbitrarily far outside the loaded area.
+		return Math.min(192, (int)Math.ceil((extent / (2*zoom) + (orbit ? 16 : 0)) / stride) + 1);
+	}
+
+	int gridStep() {
+		if (blockScale()) return 1;
+		if (zoom >= 1.5) return 4;
 		int step = 16;
-		while (step * zoom < 28 && step < 16777216) step *= 2;
-		if (zoom > 20) step = 2;
-		int n = (int) Math.min(200, Math.ceil((w + h) / (zoom * step * sb)) + 1);
-		double ox = Math.floor(x / step) * step, oz = Math.floor(z / step) * step;
-		double r = (double) n * step;
+		while (step * zoom < 24 && step < (1 << 25)) step *= 2;
+		return step;
+	}
+
+	// Integer coordinates are block centers. Draw the grid on the very plane used by ground().
+	void grid(DrawContext g, int layer) {
+		int step = gridStep();
+		double center = cb * (layer - y) / sb;
+		double ox = Math.floor((x + sa * center) / step) * step;
+		double oz = Math.floor((z + ca * center) / step) * step;
+		int n = (int)Math.ceil(Math.hypot(w, h / sb) / (2 * zoom * step)) + 2;
+		double r = (double)n * step;
+		double width = orbit ? .75 : 1;
 		for (int i = -n; i <= n; i++) {
-			double u = ox + i * (double) step, v = oz + i * (double) step;
-			line(g, sx(u, oz - r), sy(u, y, oz - r), sx(u, oz + r), sy(u, y, oz + r), .7, 0x6643636b);
-			line(g, sx(ox - r, v), sy(ox - r, y, v), sx(ox + r, v), sy(ox + r, y, v), .7, 0x6643636b);
+			double u = ox + i * (double)step - .5, v = oz + i * (double)step - .5;
+			line(g, sx(u, oz-r), sy(u, layer, oz-r), sx(u, oz+r), sy(u, layer, oz+r), width, gridColor(u));
+			line(g, sx(ox-r, v), sy(ox-r, layer, v), sx(ox+r, v), sy(ox+r, layer, v), width, gridColor(v));
 		}
+	}
+
+	private int gridColor(double edge) {
+		long block = (long)(edge + .5);
+		if (block % 16 == 0) return 0x6483a6aa;
+		if (block % 4 == 0) return 0x3683a6aa;
+		return orbit && zoom*sb < 5 ? 0x1383a6aa : 0x2083a6aa;
 	}
 
 	// One affine transform for native block models. Compress the depth into the GUI's clip range.
@@ -154,21 +193,54 @@ final class MapCamera {
 		matrix.translate(-.5, -.5, -.5);
 	}
 
-	void tile(DrawContext g, BlockPos p, int stride, int color) {
-		double u = sx(p.getX(), p.getZ()), v = sy(p.getX(), p.getY(), p.getZ());
-		double a = stride * zoom * .5 * ca, b = stride * zoom * .5 * sa;
+	void surfaceTile(DrawContext g, BlockPos p, int stride, int color) {
+		double offset = (stride - 1) * .5;
+		tile(g, p.getX()+offset, p.getY()+.5, p.getZ()+offset, stride, color);
+	}
+
+	void tile(DrawContext g, double x, double y, double z, double size, int color) {
+		double u = sx(x, z), v = sy(x, y, z);
+		double a = size * zoom * .5 * ca, b = size * zoom * .5 * sa;
 		double dx = a - b, dy = sb * (a + b), ex = a + b, ey = sb * (b - a);
 		quad(g, u + dx, v + dy, u + ex, v + ey, u - dx, v - dy, u - ex, v - ey, color);
 	}
 
+	void cursor(DrawContext g, BlockPos p, int color) {
+		tile(g, p.getX(), p.getY(), p.getZ(), 1, (color & 0xffffff) | 0x38000000);
+		frame(g, p, p, false, color);
+	}
+
+	void frame(DrawContext g, BlockPos a, BlockPos b, boolean volume, int color) {
+		double x0 = Math.min(a.getX(), b.getX()) - .5, x1 = Math.max(a.getX(), b.getX()) + .5;
+		double z0 = Math.min(a.getZ(), b.getZ()) - .5, z1 = Math.max(a.getZ(), b.getZ()) + .5;
+		double y0 = volume ? Math.min(a.getY(), b.getY()) - .5 : a.getY();
+		double y1 = volume ? Math.max(a.getY(), b.getY()) + .5 : a.getY();
+		boolean tall = orbit && volume;
+		for (int i = 0; i < (tall ? 8 : 4); i++) {
+			double x = (i & 1) == 0 ? x0 : x1;
+			double z = (i & 2) == 0 ? z0 : z1;
+			double y = i < 4 ? y0 : y1;
+			double u = sx(x,z), v = sy(x,y,z);
+			if ((i & 1) == 0) line(g, u,v, sx(x1,z),sy(x1,y,z), 1, color);
+			if ((i & 2) == 0) line(g, u,v, sx(x,z1),sy(x,y,z1), 1, color);
+			if (tall && i < 4) line(g, u,v, u,sy(x,y1,z), 1, color);
+		}
+	}
+
 	void voxel(DrawContext g, BlockPos p, int color) {
 		double u = sx(p.getX(), p.getZ()), v = sy(p.getX(), p.getY(), p.getZ());
+		// A narrow seam keeps adjacent cells legible even when they have identical status.
+		double half = blockScale() ? zoom * .5 - (orbit ? .32 : .5) : zoom * .48;
+		if (!orbit && blockScale()) {
+			quad(g, u+half, v+half, u+half, v-half, u-half, v-half, u-half, v+half, color);
+			return;
+		}
 		if (zoom < 3 || !orbit) {
 			double d = Math.max(.6, zoom * .5);
 			g.fill((int) Math.round(u - d), (int) Math.round(v - d), (int) Math.round(u + d), (int) Math.round(v + d), color);
 			return;
 		}
-		double a = zoom * .48 * ca, b = zoom * .48 * sa, c = zoom * .48 * cb;
+		double a = half * ca, b = half * sa, c = half * cb;
 		double dx = a - b, dy = sb * (a + b), ex = a + b, ey = sb * (b - a);
 		if (ca > 0) face(g, u + dx, v + dy, u - ex, v - ey, c, shade(color, .72));
 		else face(g, u - dx, v - dy, u + ex, v + ey, c, shade(color, .72));

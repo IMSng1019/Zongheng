@@ -39,7 +39,7 @@ final class Editor extends ToolScreen {
 	private boolean estimating;
 	private long revision, requestRevision;
 	private Workshop uploading;
-	private boolean dirty, showSurface = true, detailed, clearances;
+	private boolean dirty, showSurface = true, detailed = true, clearances;
 	private Compare compare = Compare.CURRENT, requestedCompare;
 	enum Compare { CURRENT, BEFORE, CHANGES }
 	private Blueprint prior, changes;
@@ -550,6 +550,14 @@ final class Editor extends ToolScreen {
 		cam.zoom = Math.max(9, cam.zoom);
 	}
 
+	private void zoomToBlock() {
+		if (edit.selected>=0 && compare==Compare.CURRENT) {
+			var point=edit.points.get(edit.selected).pos();
+			if (clip.contains(point)) cam.focus(point);
+		}
+		cam.zoom=Math.max(16,cam.zoom);
+	}
+
 	private boolean mayReplan() {
 		return dirty || project==null || project.stage()==Stage.DRAFT || project.stage()==Stage.RETURNED;
 	}
@@ -815,11 +823,38 @@ final class Editor extends ToolScreen {
 			g.fill(x,y,x+w,y+h,0x4057dec4);
 			g.drawBorder(x,y,w,h,TEAL);
 		}
-		if (snapped!=null) {
+		if (snapped!=null && !cam.blockScale()) {
 			int x=cam.px(snapped),y=cam.py(snapped);
 			g.drawBorder(x-7,y-7,15,15,Blueprint.EMPTY);
 			text(snapped.toShortString(),x+9,y-10,Blueprint.EMPTY);
 		}
+	}
+
+	private String cursorCaption(Blueprint shown) {
+		if ((drag==Drag.POINT || drag==Drag.HEIGHT) && edit.selected>=0) {
+			var p=edit.points.get(edit.selected).pos();
+			if (cam.blockScale()) cam.cursor(g,p,GOLD);
+			String caption="落点 "+p.toShortString();
+			if (dragBase!=null) {
+				var delta=p.subtract(dragBase.points().get(edit.selected).pos());
+				caption+=" · 移动 "+delta.toShortString();
+			}
+			return caption;
+		}
+		if (!cam.inside(mx,my) || modal() || chart.contains(mx,my)) return dimension;
+		if (cam.blockScale() && shown!=null && shown.hover!=null)
+			return "方块 "+shown.hover.pos().toShortString()+" · "+shown.hover.state().getBlock().getName().getString();
+		var p=cam.ground(mx,my,layer());
+		if (cam.blockScale() && tab==Tab.ROUTE && editing() && drag==Drag.IDLE && !playback.active()) {
+			if (snapEnabled) p=snappedPoint(mx,my,false);
+			if (clip.contains(p)) cam.cursor(g,p,Blueprint.EMPTY);
+		}
+		String caption=p.toShortString();
+		if (showSurface && cam.blockScale()) {
+			var surface=Blueprint.surfaceHeight(p);
+			caption+=surface==null?" · 地表未知":" · 地表 Y "+surface;
+		}
+		return caption;
 	}
 
 	@Override
@@ -828,7 +863,8 @@ final class Editor extends ToolScreen {
 		g.enableScissor(0, HEADER, mapW, height - FOOT);
 		g.fillGradient(0, HEADER, mapW, height - FOOT, 0xff182a32, 0xff101920);
 		if (showSurface) Blueprint.surface(this,cam,clip);
-		cam.grid(g);
+		boolean overlayGrid=cam.blockScale() && !cam.orbit && detailed && compare!=Compare.CHANGES;
+		if (!overlayGrid) cam.grid(g,layer());
 		hint = "左键增点或拖动 · 右键平移 · 滚轮缩放 · 3D 左拖旋转";
 		Blueprint shown=switch(compare) {
 			case BEFORE -> prior;
@@ -840,15 +876,21 @@ final class Editor extends ToolScreen {
 			clearances || compare==Compare.CHANGES,stale,playback);
 		g.getMatrices().push();
 		g.getMatrices().translate(0,0,350);
+		if (overlayGrid) cam.grid(g,layer());
+		String location=cursorCaption(shown);
 		if (reference!=null && compare==Compare.CURRENT) canvas.reference(reference.path());
-		if (compare!=Compare.CURRENT) canvas.lines(view.before().points(), true);
-		if (compare!=Compare.BEFORE) canvas.lines(edit.points, false);
+		if (compare!=Compare.CURRENT) canvas.lines(view.before().points(), true,List.of());
+		if (compare!=Compare.BEFORE) canvas.lines(edit.points,false,
+			view==null || stale || localMode ? List.of() : view.plan().centers());
 		if (estimating) canvas.sketch();
 		if (tab==Tab.ROUTE && editing() && !localMode && !playback.active()) auto.overlay(cam,canvas);
 		canvas.handles(compare==Compare.BEFORE?view.before().points():edit.points,compare==Compare.BEFORE,
 			editing(),compare==Compare.CURRENT?junctions:Map.of());
 		selectionOverlay();
-		if (marker != null) g.drawBorder(cam.px(marker)-8,cam.py(marker)-8,17,17,RED);
+		if (marker!=null && clip.contains(marker)) {
+			if (cam.blockScale()) cam.frame(g,marker,marker,true,RED);
+			else g.drawBorder(cam.px(marker)-8,cam.py(marker)-8,17,17,RED);
+		}
 		if (edit.points.isEmpty()) {
 			g.drawCenteredTextWithShadow(textRenderer, "点击地图设置起点", mapW/2, HEADER+mapH/2-6, WHITE);
 		}
@@ -857,13 +899,13 @@ final class Editor extends ToolScreen {
 			g.drawBorder(cam.px(p)-2,cam.py(p)-2,5,5,TEAL);
 		}
 		int y = height - FOOT - 15;
-		String location = cam.ground(mx,my,layer()).toShortString();
-		String caption = pending != null ? "正在同步…" : cam.inside(mx,my) ? location : dimension;
+		String caption = pending != null ? "正在同步…" : location;
 		if (clip.cutaway()) caption="透视 Y≤"+clip.ceiling()+" · "+caption;
 		if (repairScene!=null && projection) caption="维修投影 · "+repairScene.size()+" 格";
 		if (playback.active()) caption="施工预演 · "+playback.status();
 		if (localMode) caption=portion==null?"选段核算":"局部结果 · "+portion.plan().cells().size()+" 格";
 		if (estimating) caption=(localMode?"选段":"全线")+"试算中 · 灰色为旧方案";
+		if (drag==Drag.POINT || drag==Drag.HEIGHT) caption=location;
 		if (!previewError.isEmpty()) caption="未能预览 · "+previewError;
 		if (compare!=Compare.CURRENT) caption=compare==Compare.BEFORE ? "查看 "+previousName()+" · "+target() : "绿新增 · 红撤出 · 黄替换";
 		g.fill(0,y,mapW,y+15,0xbd0b1418);
@@ -871,11 +913,12 @@ final class Editor extends ToolScreen {
 		text("北", (int)cam.sx(cam.x,cam.z-13/cam.zoom)-mapW/2+mapW-22,
 			(int)cam.sy(cam.x,cam.y,cam.z-13/cam.zoom)-HEADER-mapH/2+HEADER+40,GOLD);
 		g.disableScissor();
-		int b = Math.min(47,(mapW-10)/4);
+		int b = Math.min(47,(mapW-12)/5);
 		button(4,HEADER+4,b,cam.orbit ? "3D" : "俯视",cam.orbit,() -> cam.orbit=!cam.orbit);
 		button(5+b,HEADER+4,b,"全线",false,this::fit);
 		button(6+2*b,HEADER+4,b,"投影",projection,() -> projection=!projection);
 		button(7+3*b,HEADER+4,b,detailed ? "模型" : "状态",detailed,() -> detailed=!detailed);
+		button(8+4*b,HEADER+4,b,"逐格",cam.blockScale(),this::zoomToBlock);
 		if (compare!=Compare.CURRENT) button(4,HEADER+24,68,"返回当前版",true,()->compare(Compare.CURRENT));
 		else if (localMode) button(4,HEADER+24,68,"返回全线",true,this::clearWindow);
 		else if (playback.active()) button(4,HEADER+24,68,"结束预演",true,playback::stop);
@@ -926,8 +969,7 @@ final class Editor extends ToolScreen {
 			case CHANGES -> changes;
 		};
 		if(shown==null || estimating || !previewError.isEmpty()) return false;
-		List<Cell> hits=shown.pick(cam,x,y,clip,clearances || compare==Compare.CHANGES);
-		if (playback.active()) hits=hits.stream().filter(playback::includes).toList();
+		List<Cell> hits=shown.pick(cam,x,y,clip,clearances || compare==Compare.CHANGES,detailed && compare!=Compare.CHANGES,playback);
 		if (hits.isEmpty()) return false;
 		Cell c=hits.get(pickIndex(x,y,hits.size()));
 		marker=c.pos();
@@ -1094,6 +1136,7 @@ final class Editor extends ToolScreen {
 					var target=snappedPoint(x,y,true);
 					snapped=snapEnabled || hasShiftDown()?target:null;
 					if (!valid(target)) { toast("控制点超出世界边界"); return true; }
+					if (target.equals(edit.points.get(edit.selected).pos())) return true;
 					try {
 						edit.translate(target.subtract(edit.points.get(edit.selected).pos()),this::valid);
 						changed();
@@ -1102,6 +1145,7 @@ final class Editor extends ToolScreen {
 			}
 			case HEIGHT -> {
 				int next=chartDrag ? chart.heightAt(y) : startY+(int)Math.round((dragStart-y)/cam.pixelsPerHeight());
+				if (next==layer()) return true;
 				try {
 					height(Math.max(client.world.getBottomY(),Math.min(client.world.getTopY()-1,next)));
 					changed();

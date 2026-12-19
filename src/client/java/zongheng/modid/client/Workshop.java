@@ -198,7 +198,7 @@ final class Workshop extends ToolScreen {
 			cam.fit(scene.bounds());
 			fit=false;
 		}
-		cam.grid(g);
+		cam.grid(g,(int)Math.round(cam.y));
 		if (scene!=null) scene.render(this,cam,models,clip,clearance);
 		else {
 			g.drawCenteredTextWithShadow(textRenderer,"拖入一组投影或结构",mapW/2,height/2-10,TEAL);
@@ -225,8 +225,8 @@ final class Workshop extends ToolScreen {
 					text("出",cam.px(p.outgoing()),cam.py(p.outgoing())-10,RED);
 				}
 			}
-			if (mark!=null) g.drawBorder(cam.px(mark)-5,cam.py(mark)-5,11,11,GOLD);
-			if (corner!=null) g.drawBorder(cam.px(corner)-5,cam.py(corner)-5,11,11,RED);
+			if (mark!=null && clip.contains(mark)) markCell(mark,GOLD);
+			if (corner!=null && clip.contains(corner)) markCell(corner,RED);
 			for (var entry:template.filters().entrySet()) {
 				BlockPos p=entry.getKey();
 				g.drawBorder(cam.px(p)-3,cam.py(p)-3,7,7,GOLD);
@@ -369,22 +369,13 @@ final class Workshop extends ToolScreen {
 		cam.focus(focus);cam.zoom=13;fit=false;
 	}
 
-	private void drawZone(BlockPos a,BlockPos b,int color) {
-		int[] xs={Math.min(a.getX(),b.getX()),Math.max(a.getX(),b.getX())};
-		int[] ys={Math.min(a.getY(),b.getY()),Math.max(a.getY(),b.getY())};
-		int[] zs={Math.min(a.getZ(),b.getZ()),Math.max(a.getZ(),b.getZ())};
-		for (int n=0;n<8;n++) {
-			double x=xs[n&1]+((n&1)==0?-.5:.5);
-			double y=ys[n>>1&1]+((n&2)==0?-.5:.5);
-			double z=zs[n>>2]+((n&4)==0?-.5:.5);
-			if ((n&1)==0) edge(x,y,z,xs[1]+.5,y,z,color);
-			if ((n&2)==0) edge(x,y,z,x,ys[1]+.5,z,color);
-			if ((n&4)==0) edge(x,y,z,x,y,zs[1]+.5,color);
-		}
+	private void markCell(BlockPos p,int color) {
+		if (cam.blockScale()) cam.frame(g,p,p,true,color);
+		else g.drawBorder(cam.px(p)-5,cam.py(p)-5,11,11,color);
 	}
 
-	private void edge(double x,double y,double z,double x1,double y1,double z1,int color) {
-		cam.line(g,cam.sx(x,z),cam.sy(x,y,z),cam.sx(x1,z1),cam.sy(x1,y1,z1),1,color);
+	private void drawZone(BlockPos a,BlockPos b,int color) {
+		cam.frame(g,a,b,true,color);
 	}
 
 	private void corrections(Template t) {
@@ -441,7 +432,7 @@ final class Workshop extends ToolScreen {
 		if (pressed!=button) return super.mouseReleased(x,y,button);
 		pressed=-1;
 		if (button!=0 || moved || Math.hypot(x-downX,y-downY)>3 || modal() || !cam.inside(x,y) || scene==null) return true;
-		List<Cell> stack=scene.pick(cam,x,y,clip,clearance);
+		List<Cell> stack=scene.pick(cam,x,y,clip,clearance,models,null);
 		if (stack.isEmpty()) return true;
 		depth=stack.equals(hits)?(depth+1)%stack.size():0;
 		hits=stack;
