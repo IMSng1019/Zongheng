@@ -77,6 +77,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 						step = 100;
 						return;
 					}
+					if (Boolean.getBoolean("zongheng.test.shortcuts")) shortcuts = new ClientCheckShortcuts(mc);
 					editor=open.apply(mc);
 					step=2;
 					wait=10;
@@ -99,9 +100,8 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 							+" "+editor.lastReply().view().plan().issues().stream().limit(4).toList());
 					}
 					Zongheng.LOGGER.info("纵横客户端测试 · 已收到服务端预览 {} 格",editor.scene.size());
-					if (Boolean.getBoolean("zongheng.test.shortcuts")) {
+					if (shortcuts != null) {
 						editor.close();
-						shortcuts = new ClientCheckShortcuts(mc);
 						step = 200;
 						return;
 					}

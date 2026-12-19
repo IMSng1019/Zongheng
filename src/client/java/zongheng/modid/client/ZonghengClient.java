@@ -48,7 +48,7 @@ public final class ZonghengClient implements ClientModInitializer {
 				throw new IllegalStateException("缺少开发客户端测试源集",e);
 			}
 		}
-		if (!AreaHintsIntegration.register(this::openPlanner, this::toggleProjection)) {
+		if (!AreaHintsIntegration.register(this)) {
 			shortcut = KeyBindingHelper.registerKeyBinding(new KeyBinding("key.zongheng.shortcut",
 				InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_X, "key.categories.zongheng"));
 		}
@@ -79,7 +79,7 @@ public final class ZonghengClient implements ClientModInitializer {
 			tickShortcut(client.currentScreen == null && client.getOverlay() == null && client.isWindowFocused());
 		});
 		WorldRenderEvents.AFTER_ENTITIES.register(context -> {
-			if (editor != null && editor.projection && editor.scene != null) editor.project(context);
+			if (editor != null && editor.projection) editor.project(context);
 		});
 	}
 
@@ -101,10 +101,16 @@ public final class ZonghengClient implements ClientModInitializer {
 		}
 	}
 
-	private void openPlanner() {
+	boolean canOpenPlanner() {
+		var client = MinecraftClient.getInstance();
+		return client.player != null && client.world != null && client.getNetworkHandler() != null
+			&& ClientPlayNetworking.canSend(Wire.ID);
+	}
+
+	void openPlanner() {
 		var client = MinecraftClient.getInstance();
 		if (client.world == null || client.player == null) return;
-		if (!ClientPlayNetworking.canSend(Wire.ID)) {
+		if (!canOpenPlanner()) {
 			client.player.sendMessage(Text.translatable("message.zongheng.incompatible"), true);
 			return;
 		}
@@ -118,7 +124,11 @@ public final class ZonghengClient implements ClientModInitializer {
 		return editor;
 	}
 
-	private void toggleProjection() {
+	Editor.ProjectionState projectionState() {
+		return editor == null ? Editor.ProjectionState.MISSING : editor.projectionState();
+	}
+
+	void toggleProjection() {
 		var client = MinecraftClient.getInstance();
 		if (client.world == null || client.player == null) return;
 		if (editor == null || editor.scene == null) {

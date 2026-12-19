@@ -18,7 +18,7 @@
 ## 快捷键
 
 - 默认**短按 X** 打开规划图，**长按 X 约 0.5 秒**切换现场投影。先在规划图中完成预览。可在「选项 → 控制 → 按键绑定 → 纵横」中改键。
-- 装有 **Area Hints（域名）** 时，长按它的绑定键，选择「纵横 · 打开规划图」或「纵横 · 切换现场投影」。纵横不再单独注册 X，短按和录点操作沿用域名模组的设置。
+- 装有 **Area Hints（域名）** 时，长按它的绑定键，选择「纵横 · 打开规划图」或「纵横 · 切换现场投影」。纵横不再单独注册 X，短按和录点操作沿用域名模组的设置。支持 API 1.6 的面板会将两个入口分在一起，悬停可查看投影状态或按钮变灰的原因。
 - 装有 **Mod Menu** 时，打开「模组 → 纵横 → 设置」即可改键或重置。联动时可从这里进入 Area Hints 设置。
 
 ![Area Hints 快捷面板中的纵横入口](docs/screenshots/zongheng-areas-panel.png)
@@ -102,6 +102,8 @@
 
 仅开发环境可设置 `ZONGHENG_CLIENT_CHECK=true` 运行自动客户端流程，会新建独立测试世界并退出。严格模式使用 `-PstrictClient -PwithAtp runClient`。专服首次运行请自行核对 Minecraft EULA，`-PsmokeServer runServer --args="nogui"` 在 60 刻后正常关服。GameTest 和这些测试入口均从发行包排除。
 
-使用 `-PshortcutCheck runClient` 单独复测快捷操作。可追加 `-PwithModMenu` 和 `-PareaHintsJar=路径` 联调。纵横优先使用 Area Hints API 1.5.0 的 `QUICK_ACTIONS`，也兼容原版 4.9.5 的快捷面板。
+使用 `-PshortcutCheck runClient` 单独复测快捷操作。可追加 `-PwithModMenu` 和 `-PareaHintsJar=域名模组本体路径` 联调。纵横优先使用 Area Hints API 1.6 的 `ADVANCED_QUICK_ACTIONS`，也兼容 API 1.5 的 `QUICK_ACTIONS` 和原版 4.9.5 的快捷面板。
+
+`libs/area-hints-api-1.6.0.jar` 来自 Area Hints SDK 1.6.0，仅用于编译客户端，遵循 [MIT 许可](libs/area-hints-LICENSE.txt)。发行包不内嵌 SDK，玩家无需单独安装接口包。
 
 工程沿用 [CC0-1.0](LICENSE)。投影原件位于 [litematic](litematic/)。

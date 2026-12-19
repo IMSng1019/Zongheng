@@ -8,49 +8,38 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.text.Text;
 import zongheng.modid.Zongheng;
 
-import java.util.function.Supplier;
-
 final class AreaHintsIntegration {
 	static final String MOD_ID = "areas-hint";
-	private static final String OPEN = "action.zongheng.open";
-	private static final String PROJECT = "action.zongheng.project";
+	static final String OPEN = "action.zongheng.open";
+	static final String PROJECT = "action.zongheng.project";
 
 	private AreaHintsIntegration() {}
 
-	static boolean register(Runnable open, Runnable project) {
+	static boolean register(ZonghengClient client) {
 		var loader = FabricLoader.getInstance();
 		if (!loader.isModLoaded(MOD_ID)) return false;
-		try {
-			// Resolve only the public SDK at startup. A standalone build needs no Area Hints JAR.
-			var api = Class.forName("areahint.api.v1.AreasHintApi");
-			var feature = Class.forName("areahint.api.v1.ApiFeature");
-			var actions = feature.getField("QUICK_ACTIONS").get(null);
-			if (Boolean.TRUE.equals(api.getMethod("supports", feature).invoke(null, actions))) {
-				var client = api.getMethod("client");
-				var register = client.getReturnType().getMethod("registerQuickAction",
-					Object.class, String.class, Supplier.class, Runnable.class);
-				var owner = loader.getModContainer(Zongheng.MOD_ID).orElseThrow();
-				var panel = client.invoke(null);
-				var first = (AutoCloseable) register.invoke(panel, owner, "open", label(OPEN), open);
-				try {
-					register.invoke(panel, owner, "project", label(PROJECT), project);
-				} catch (ReflectiveOperationException | LinkageError failure) {
-					first.close();
-					throw failure;
-				}
-				Zongheng.LOGGER.info("纵横快捷操作已接入 Area Hints API");
-				return true;
-			}
-		} catch (ClassNotFoundException | NoSuchFieldException legacy) {
-			// The original 4.9.5 panel predates QUICK_ACTIONS.
-		} catch (Exception | LinkageError failure) {
-			Zongheng.LOGGER.warn("Area Hints 快捷操作注册失败，尝试兼容旧面板", failure);
-		}
-		return legacyPanel(open, project);
+		var owner = loader.getModContainer(Zongheng.MOD_ID).orElseThrow();
+		if (tryRegister(owner, client, true) || tryRegister(owner, client, false)) return true;
+		return legacyPanel(client::openPlanner, client::toggleProjection);
 	}
 
-	private static Supplier<String> label(String key) {
-		return () -> Text.translatable(key).getString();
+	private static boolean tryRegister(Object owner, ZonghengClient mod, boolean advanced) {
+		String capability = advanced ? "ADVANCED_QUICK_ACTIONS" : "QUICK_ACTIONS";
+		try {
+			// Older releases have neither supports(String) nor the new enum constant.
+			var api = Class.forName("areahint.api.v1.AreasHintApi");
+			var feature = Class.forName("areahint.api.v1.ApiFeature");
+			var actions = feature.getField(capability).get(null);
+			if (!Boolean.TRUE.equals(api.getMethod("supports", feature).invoke(null, actions))) return false;
+			AreaHintsActions.register(owner, mod, advanced);
+			Zongheng.LOGGER.info("纵横快捷操作已接入 Area Hints API · {}", capability);
+			return true;
+		} catch (ClassNotFoundException | NoSuchFieldException legacy) {
+			return false;
+		} catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+			Zongheng.LOGGER.warn("Area Hints {} 注册失败，尝试兼容模式", capability, failure);
+			return false;
+		}
 	}
 
 	private static boolean legacyPanel(Runnable open, Runnable project) {

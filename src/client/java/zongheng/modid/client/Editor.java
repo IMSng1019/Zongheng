@@ -42,6 +42,19 @@ final class Editor extends ToolScreen {
 	private boolean dirty, showSurface = true, detailed = true, clearances;
 	private Compare compare = Compare.CURRENT, requestedCompare;
 	enum Compare { CURRENT, BEFORE, CHANGES }
+	enum ProjectionState {
+		MISSING("message.zongheng.preview_first"),
+		CALCULATING("action.zongheng.project.wait"),
+		FAILED("action.zongheng.project.failed"),
+		COMPARING("action.zongheng.project.compare"),
+		PARTIAL("action.zongheng.project.partial"),
+		HIDDEN("action.zongheng.project.show"),
+		VISIBLE("action.zongheng.project.hide");
+
+		final String hint;
+		ProjectionState(String hint) { this.hint = hint; }
+		boolean available() { return this == HIDDEN || this == VISIBLE; }
+	}
 	private Blueprint prior, changes;
 	private long compareRevision;
 	private boolean computingDiff;
@@ -677,8 +690,18 @@ final class Editor extends ToolScreen {
 
 	private int layer() { return edit.selected < 0 ? (int)Math.round(cam.y) : edit.points.get(edit.selected).pos().getY(); }
 
+	// The editor can keep an old mesh visible while the current route has no usable preview.
+	ProjectionState projectionState() {
+		if (compare != Compare.CURRENT) return ProjectionState.COMPARING;
+		if (localMode) return ProjectionState.PARTIAL;
+		if (estimating) return ProjectionState.CALCULATING;
+		if (!previewError.isEmpty()) return ProjectionState.FAILED;
+		if (scene == null || view == null) return ProjectionState.MISSING;
+		return projection ? ProjectionState.VISIBLE : ProjectionState.HIDDEN;
+	}
+
 	void project(net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext context) {
-		if (!estimating && previewError.isEmpty() && compare==Compare.CURRENT && view!=null && !localMode)
+		if (projectionState() == ProjectionState.VISIBLE)
 			(repairScene==null?scene:repairScene).project(context,clearances,clip);
 	}
 

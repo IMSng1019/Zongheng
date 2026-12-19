@@ -93,6 +93,7 @@ dependencies {
 	def modMenu = "com.terraformersmc:modmenu:${project.modmenu_version}"
 	modCompileOnly(modMenu) { transitive = false }
 	if (project.hasProperty('withModMenu')) modLocalRuntime(modMenu) { transitive = false }
+	clientCompileOnly files('libs/area-hints-api-1.6.0.jar')
 	if (project.hasProperty('areaHintsJar')) modLocalRuntime files(project.property('areaHintsJar'))
 	// Always compile the adapter. Only load ATP in development runs that request it.
 	modCompileOnly files(atp)
@@ -183,6 +184,8 @@ def verifyDistribution = tasks.register('verifyDistribution') {
 				throw new GradleException('Missing ATP adapter in distribution')
 			if (entries.any { it.startsWith('advanced_teleport/') || it.startsWith('META-INF/jars/advanced_teleport-') })
 				throw new GradleException('ATP must not be bundled in the distribution')
+			if (entries.any { it.startsWith('areahint/') || it.startsWith('META-INF/jars/area-hints-') })
+				throw new GradleException('Area Hints and its compile-only SDK must not be bundled')
 			if (entries.any { it.contains('ClientCheck') || it.endsWith('GameTests.class') || it.endsWith('ServerCheck.class') })
 				throw new GradleException('Development classes present in distribution')
 			if (entries.count { it.endsWith('.litematic') } != 31)
