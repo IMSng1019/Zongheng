@@ -12,6 +12,7 @@ final class ProjectBrowser {
 	private List<Summary> archives;
 	private int archivePage, livePage;
 	private boolean liveMore, archiveMore;
+	private boolean checkpoints;
 
 	ProjectBrowser(Editor screen) { this.screen=screen; }
 
@@ -44,6 +45,18 @@ final class ProjectBrowser {
 			return;
 		}
 		screen.pair("全服路网",screen::openMap,"工程归档",()->archives(0));
+		screen.pair("创建恢复点",()->{
+			if (backups.checkpoint(project,screen.draft())) screen.toast("已在本机保存恢复点");
+		},checkpoints?"收起恢复点":"历史恢复点",()->checkpoints=!checkpoints);
+		if (checkpoints) {
+			var history=backups.history();
+			screen.label("本维度最近 "+history.size()+" / 12 份",GOLD);
+			for (var item:history) {
+				screen.label(String.format("%1$tm-%1$td %1$tR",item.time())+" · "+item.draft().title(),WHITE);
+				screen.pair("载入当前稿",()->screen.confirm("用恢复点替换本地设计？可撤销",()->screen.applyDraft(item.draft())),
+					"新工程",()->screen.leaveDraft(()->{ screen.newProject(); screen.applyDraft(item.draft()); }));
+			}
+		}
 		var copies=backups.available();
 		if (!copies.isEmpty()) {
 			screen.label("本地恢复 · "+copies.size()+" 份",GOLD);

@@ -7,6 +7,7 @@ import net.minecraft.block.enums.RailShape;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import zongheng.modid.Model.Cell;
+import zongheng.modid.plan.TrackSafety;
 import zongheng.modid.template.Material;
 
 import java.util.*;
@@ -79,7 +80,7 @@ final class RoadGeometry {
 	private List<List<BlockPos>> terminals() {
 		var route=p.plan.centers();
 		var breaks=p.draft.centerBreaks();
-		if (breaks.isEmpty())
+		if (breaks.isEmpty() && !route.get(0).equals(route.get(route.size()-1)))
 			return List.of(endpoints(route.get(0),route.get(1)),endpoints(route.get(route.size()-1),route.get(route.size()-2)));
 
 		// A repeated center is a connection, not a free end. A branch can
@@ -106,11 +107,38 @@ final class RoadGeometry {
 					}
 					run=i;
 				}
-				checks.add(endpoints(route.get(mid),route.get(mid+1)));
+				var lanes=endpoints(route.get(mid),route.get(mid+1));
+				if (route.get(start).equals(route.get(end))) {
+					// Reachability of just one cross-section cannot distinguish
+					// a complete ring from a ring with a single broken rail.
+					var next=endpoints(route.get(mid+1),route.get(mid));
+					for (int i=0;i<lanes.size();i++)
+						if (!onCircuit(lanes.get(i),next.get(i)))
+							throw new IllegalArgumentException("环线中断，请检查闭合段两侧和沿线轨道 "+lanes.get(i).toShortString());
+				}
+				checks.add(lanes);
 			}
 			start=end+1;
 		}
 		return checks;
+	}
+
+	// A traversable circuit still connects the two rails when their direct edge is omitted.
+	private boolean onCircuit(BlockPos a,BlockPos b) {
+		if (!edges.getOrDefault(a,Set.of()).contains(b)) return false;
+		var seen=new HashSet<BlockPos>();
+		var queue=new ArrayDeque<BlockPos>();
+		queue.add(a);
+		while (!queue.isEmpty()) {
+			var current=queue.removeFirst();
+			if (!seen.add(current)) continue;
+			for (var next:edges.get(current)) {
+				if (next.equals(b)) {
+					if (!current.equals(a)) return true;
+				} else if (!seen.contains(next)) queue.addLast(next);
+			}
+		}
+		return false;
 	}
 
 	private List<BlockPos> endpoints(BlockPos end,BlockPos adjacent) {
@@ -208,37 +236,7 @@ final class RoadGeometry {
 			if (shape.isAscending() && damaged(pos.up(3))) continue;
 			tracks.put(pos, shape);
 		}
-		for (var entry : tracks.entrySet()) {
-			BlockPos a = entry.getKey();
-			for (Direction d : List.of(Direction.SOUTH, Direction.EAST)) {
-				int rise = height(entry.getValue(), d, switches.contains(a));
-				if (rise < 0) continue;
-				for (int offset = 0; offset <= 1; offset++) {
-					BlockPos b = a.offset(d).up(rise - offset);
-					var other = tracks.get(b);
-					if (other != null && height(other, d.getOpposite(), switches.contains(b)) == offset) {
-						edge(a, b);
-						break;
-					}
-				}
-			}
-		}
-	}
-
-	/** Relative exit elevation, or -1 when this rail does not connect on that side. */
-	private static int height(RailShape shape, Direction d, boolean junction) {
-		if (shape.isAscending()) {
-			Direction up = switch (shape) {
-				case ASCENDING_NORTH -> Direction.NORTH;
-				case ASCENDING_SOUTH -> Direction.SOUTH;
-				case ASCENDING_EAST -> Direction.EAST;
-				default -> Direction.WEST;
-			};
-			return up == d ? 1 : up.getOpposite() == d ? 0 : -1;
-		}
-		if (shape == RailShape.NORTH_SOUTH) return d.getAxis() == Direction.Axis.Z ? 0 : -1;
-		if (shape == RailShape.EAST_WEST) return d.getAxis() == Direction.Axis.X ? 0 : -1;
-		return junction || shape.asString().contains(d.asString()) ? 0 : -1;
+		TrackSafety.connect(tracks,switches,this::edge);
 	}
 
 	private void trace() {

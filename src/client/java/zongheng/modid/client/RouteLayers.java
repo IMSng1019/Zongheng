@@ -40,13 +40,44 @@ final class RouteLayers {
 		}
 	}
 	private Local local;
+	private boolean retrofit;
 	private View cached;
+	private int firstPoint;
+	final Modeling modeling;
 	private boolean dirty=true;
 	private Set<BlockPos> hiddenJunctions=Set.of();
 
 	RouteLayers(RouteDraft edit,Clip clip) {
 		this.edit=edit;
 		this.clip=clip;
+		modeling=new Modeling(edit,this,clip);
+	}
+
+	String label(int index) {
+		int n=edit.strandNumber(index);
+		return edit.choices.getOrDefault("@label."+n,n==0?"主线":"支线 "+n);
+	}
+
+	int color(int index) {
+		String value=edit.choices.get("@color."+edit.strandNumber(index));
+		if (value!=null) {
+			try { return 0xff000000 | Integer.parseInt(value,16); }
+			catch (NumberFormatException ignored) {}
+		}
+		return 0xd46bffe0;
+	}
+
+	void customize(int index,String label,int color) {
+		if (locked(index)) throw new IllegalArgumentException("请先显示并解锁线路");
+		int n=edit.strandNumber(index);
+		label=label.strip();
+		if (label.length()>40 || label.chars().anyMatch(Character::isISOControl))
+			throw new IllegalArgumentException("线路名最多 40 字，不支持控制字符");
+		if (label.isEmpty()) edit.choices.remove("@label."+n);
+		else edit.choices.put("@label."+n,label);
+		if (color==0) edit.choices.remove("@color."+n);
+		else edit.choices.put("@color."+n,Integer.toHexString(color & 0xffffff));
+		edit.snapshot().presets();
 	}
 
 	boolean model() { return models; }
@@ -102,10 +133,84 @@ final class RouteLayers {
 		if (edit.selected>=0 && invisible.get(edit.selected)) edit.select(-1,false);
 	}
 
+	boolean hidden(int index) { return invisible.get(index); }
+	boolean fixed(int index) { return fixed.get(index); }
+
 	void toggleLock(int index) {
 		var key=strand(index);
 		if (!locked.remove(key)) locked.add(key);
 		changed();
+	}
+
+	void hideSelection() {
+		if (edit.selected<0) return;
+		leaveLocal();
+		for (int i=0;i<edit.points.size();i++) if (edit.includes(i)) hidden.add(strand(i));
+		edit.select(-1,false);
+		changed();
+	}
+
+	void showAll() {
+		leaveLocal();
+		hidden.clear();
+		surface=models=lines=controls=grid=reference=stations=junctions=true;
+		changed();
+	}
+
+	private static Map<String,String> rules(Draft draft) {
+		var options=new HashMap<>(draft.choices());
+		options.keySet().removeIf(key->key.startsWith("@segment.") || RouteDraft.decoration(key));
+		return options;
+	}
+
+	// A crossing can turn a protected straight into a junction without changing
+	// any of its handles. Compare incident directions, not indices or block labels.
+	private record Arm(BlockPos a,BlockPos b) {
+		boolean x() { return a.getX()!=b.getX(); }
+		int along(BlockPos p) { return x()?p.getX():p.getZ(); }
+		int exits(BlockPos p) {
+			if (a.getY()!=b.getY() && !p.equals(a) && !p.equals(b)) return 0;
+			if (a.getY()==b.getY() && a.getY()!=p.getY()) return 0;
+			if (x()?a.getZ()!=p.getZ():a.getX()!=p.getX()) return 0;
+			int low=Math.min(along(a),along(b)),high=Math.max(along(a),along(b)),at=along(p);
+			if (at<low || at>high) return 0;
+			return ((at>low?1:0) | (at<high?2:0)) << (x()?0:2);
+		}
+
+		void connect(Arm other,BlockPos p,Map<BlockPos,Integer> contacts) {
+			if (exits(p)==0) return;
+			int directions=other.exits(p);
+			if (directions!=0) contacts.merge(p,directions,(u,v)->u|v);
+		}
+
+		void meet(Arm other,Map<BlockPos,Integer> contacts) {
+			if (x()!=other.x() && a.getY()==b.getY() && other.a.getY()==other.b.getY()) {
+				if (a.getY()==other.a.getY()) connect(other,new BlockPos(x()?other.a.getX():a.getX(),
+					a.getY(),x()?a.getZ():other.a.getZ()),contacts);
+			} else {
+				connect(other,a,contacts);
+				connect(other,b,contacts);
+				connect(other,other.a,contacts);
+				connect(other,other.b,contacts);
+			}
+		}
+	}
+
+	private static Map<BlockPos,Integer> contacts(List<Point> points,int start,int count) {
+		var fixed=new ArrayList<Arm>();
+		var other=new ArrayList<Arm>();
+		for (int i=0;i+1<points.size();i++) {
+			var a=points.get(i);
+			var b=points.get(i+1);
+			if (b.branchStart()) continue;
+			var arms=i>=start && i<start+count-1?fixed:other;
+			var corner=RouteCanvas.bend(a,b,false);
+			if (!corner.equals(a.pos())) arms.add(new Arm(a.pos(),corner));
+			arms.add(new Arm(corner,b.pos()));
+		}
+		var result=new HashMap<BlockPos,Integer>();
+		for (var locked:fixed) for (var candidate:other) locked.meet(candidate,result);
+		return result;
 	}
 
 	void changed() {
@@ -136,9 +241,12 @@ final class RouteLayers {
 		var old=original.points();
 		var points=next.points();
 		if (local!=null) local.validate(points);
+		if (!rules(original).equals(rules(next)))
+			throw new IllegalArgumentException("全局策略和变体会改变所有线路，请先退出隔离、显示并解锁");
 		var renamed=new HashSet<>(original.names().keySet());
 		renamed.addAll(next.names().keySet());
 		renamed.removeIf(key->Objects.equals(original.names().get(key),next.names().get(key)));
+		if (retrofit) validateRetrofit(original,next,renamed);
 		for (int i=0;i<old.size();) {
 			int after=end(old,i)+1;
 			var previous=old.subList(i,after);
@@ -151,6 +259,9 @@ final class RouteLayers {
 					j=nextStart;
 				}
 				if (found<0) throw new IllegalArgumentException("操作会改变隐藏或锁定的线路，请先显示并解锁");
+				if ((locked.contains(previous) || hidden.contains(previous)) &&
+						!contacts(old,i,previous.size()).equals(contacts(points,found,previous.size())))
+					throw new IllegalArgumentException("操作会改变隐藏或锁定线路的接入方向，请先显示并解锁");
 				if (original.width()!=next.width()) throw new IllegalArgumentException("切换道路类型前请先显示并解锁所有线路");
 				for (int k=0;k+1<previous.size();k++) {
 					for (long at:renamed) if (RouteDraft.along(BlockPos.fromLong(at),previous.get(k),previous.get(k+1)))
@@ -163,7 +274,28 @@ final class RouteLayers {
 		}
 	}
 
+	private void validateRetrofit(Draft before,Draft next,Set<Long> renamed) {
+		int start=local.first,oldEnd=local.last(before.points().size()),end=local.last(next.points().size());
+		if (end<=start || !local.preservesOutside(next.points())
+				|| before.width()!=next.width() || !before.preset().equals(next.preset()))
+			throw new IllegalArgumentException("局部改造不能修改全线规格或越过范围");
+		Point entry=before.points().get(start),changed=next.points().get(start);
+		if (!entry.pos().equals(changed.pos()) || entry.station()!=changed.station() || entry.branchStart()!=changed.branchStart()
+				|| !Objects.equals(entry.junction(),changed.junction()) || !before.points().get(oldEnd).equals(next.points().get(end)))
+			throw new IllegalArgumentException("请保留改造两端接缝，在中间插点或局部绕行");
+		for (int i=start+1;i<=end;i++) if (next.points().get(i).branchStart())
+			throw new IllegalArgumentException("请先退出局部改造再新建支线");
+		for (int i=0;i+1<before.points().size();i++) {
+			if (i>=start && i<oldEnd || before.points().get(i+1).branchStart()) continue;
+			if (!before.segment(i).equals(next.segment(i<start?i:i+end-oldEnd)))
+				throw new IllegalArgumentException("操作会更改范围外的套装");
+			for (long at:renamed) if (RouteDraft.along(BlockPos.fromLong(at),before.points().get(i),before.points().get(i+1)))
+				throw new IllegalArgumentException("操作会更改范围外的路口名");
+		}
+	}
+
 	void reset() {
+		modeling.reset();
 		leaveLocal();
 		hidden.clear();
 		locked.clear();
@@ -199,7 +331,13 @@ final class RouteLayers {
 		screen.toast("隔离"+(station?"车站":last==first+1?"选段":"线路")+" · 按 / 恢复");
 	}
 
+	void enterRetrofit(MapCamera cam,int first,int last) {
+		enterLocal(cam,first,last,false);
+		retrofit=true;
+	}
+
 	void enterLocal(MapCamera cam,int first,int last,boolean station) {
+		retrofit=false;
 		cam.finishTransition();
 		int strands=1;
 		for (var p:edit.points) if (p.branchStart()) strands++;
@@ -221,6 +359,7 @@ final class RouteLayers {
 		local.camera.restore(local.state);
 		clip.restore(local.clip);
 		local=null;
+		retrofit=false;
 		dirty=true;
 	}
 
@@ -232,16 +371,10 @@ final class RouteLayers {
 		screen.pair(flag("控制点",controls),()->controls=!controls,flag("网格",grid),()->grid=!grid);
 		screen.pair(flag("车站",stations),()->{stations=!stations;dirty=true;},
 			flag("道岔",junctions),()->{junctions=!junctions;dirty=true;});
-		screen.pair(flag("净空",clearance),()->clearance=!clearance,"全部显示",()->{
-			leaveLocal();
-			hidden.clear();
-			surface=models=lines=controls=grid=reference=stations=junctions=true;
-			changed();
-		});
+		screen.pair(flag("净空",clearance),()->clearance=!clearance,"全部显示",this::showAll);
 		for (int i=0,n=0;i<edit.points.size();n++) {
 			int index=i,last=end(edit.points,i);
-			String title=n==0?"主线":"支线 "+n;
-			screen.label(title+" · "+(i+1)+"–"+(last+1),fixed.get(i)?GOLD:invisible.get(i)?MUTED:WHITE);
+			screen.label(label(i)+" · "+(i+1)+"–"+(last+1),fixed.get(i)?GOLD:invisible.get(i)?MUTED:color(i));
 			screen.pair(invisible.get(i)?"显示":"隐藏",()->toggleHidden(index),
 				fixed.get(i)?"解锁":"锁定",()->toggleLock(index));
 			i=last+1;
@@ -256,7 +389,12 @@ final class RouteLayers {
 	}
 
 	void prepare(View view) {
-		if (!dirty && cached==view) return;
+		prepare(view,0);
+	}
+
+	void prepare(View view,int first) {
+		if (!dirty && cached==view && firstPoint==first) return;
+		firstPoint=first;
 		cached=view;
 		dirty=false;
 		hiddenJunctions=Set.of();
@@ -273,7 +411,7 @@ final class RouteLayers {
 		for (int i=0;i+1<points.size();i++) {
 			if (points.get(i+1).branchStart()) { from++; continue; }
 			int to=from+RouteDraft.length(points.get(i),points.get(i+1));
-			boolean keep=visible(i) && visible(i+1);
+			boolean keep=visible(first+i) && visible(first+i+1);
 			for (int p=from;p<=to && p<centers.size();p++)
 				ownership.merge(centers.get(p),keep,Boolean::logicalOr);
 			from=to;

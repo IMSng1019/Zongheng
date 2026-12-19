@@ -83,6 +83,7 @@ final class NetworkScreen extends ToolScreen {
 		if (reply.more()) { page++; delay=3; return; }
 		loaded=true;
 		if (lines.size()==1) selected=lines.get(0);
+		if (start!=null && end!=null) refreshTrip();
 		fit(lines);
 	}
 

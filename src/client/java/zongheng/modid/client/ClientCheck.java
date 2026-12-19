@@ -125,10 +125,39 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					if (result==null || !result.info().draft().equals(editor.draft()) || result.plan().centers().size()!=86 ||
 							!mid.equals(result.plan().centers().get(73)) || !result.plan().junctions().contains(mid))
 						throw new IllegalStateException("分支预览错误 "+editor.lastReply().message());
+					editor.keyPressed(GLFW.GLFW_KEY_O,0,0);
+					step=214;
+					wait=5;
+				}
+				case 214 -> {
+					if (!field("panelMode").toString().equals("OBJECTS")) throw new IllegalStateException("对象树未打开");
+					screenshot(mc,"editor-objects");
+					editor.keyPressed(GLFW.GLFW_KEY_K,0,0);
+					step=215;
+					wait=4;
+				}
+				case 215 -> {
+					if (!field("panelMode").toString().equals("MODELING")) throw new IllegalStateException("建模面板未打开");
+					screenshot(mc,"editor-modeling");
+					var cam=(MapCamera)field("cam");
 					invoke("back");
 					if (editor.draft().branched() || editor.draft().points().size()!=7) throw new IllegalStateException("支线撤销错误");
 					Zongheng.LOGGER.info("纵横客户端测试 · 钢笔、折线吸附、横移、中心方块、取消、右键插点和新支线通过");
 					editor.newProject();
+					var at=mc.player.getBlockPos().up(2);
+					var originalView=cam.snapshot();
+					cam.focus(at);
+					cam.zoom=4;
+					cam.align(2,1);
+					cam.finishTransition();
+					editor.keyPressed(GLFW.GLFW_KEY_P,0,0);
+					click(cam.px(at.west(10)),cam.py(at));
+					click(cam.px(at.east(10)),cam.py(at.up(3)));
+					editor.keyPressed(GLFW.GLFW_KEY_ENTER,0,0);
+					if (editor.draft().points().size()!=2 || !editor.draft().points().get(1).pos().equals(at.east(10).up(3)))
+						throw new IllegalStateException("正视图绘制坡道错位 "+editor.draft().points());
+					editor.newProject();
+					cam.restore(originalView);
 					cam.orbit=false;
 					step=212;
 					wait=3;
@@ -215,6 +244,26 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					editor.keyPressed(GLFW.GLFW_KEY_ENTER,0,0);
 					if (editor.modal() || !field("panelMode").toString().equals("BOOKMARKS"))
 						throw new IllegalStateException("命令搜索或回车执行失败");
+					editor.keyPressed(GLFW.GLFW_KEY_Q,0,GLFW.GLFW_MOD_CONTROL|GLFW.GLFW_MOD_SHIFT);
+					if (!(boolean)field("quad")) throw new IllegalStateException("未进入四视图");
+					editor.keyPressed(GLFW.GLFW_KEY_O,0,0);
+					invoke("saveWorkspace");
+					var workspace=Workspace.load(new LocalDrafts(mc,editor.dimension,s->{}).workspace());
+					if (workspace==null || workspace.count()!=4) throw new IllegalStateException("工作区未落盘");
+					editor.keyPressed(GLFW.GLFW_KEY_TAB,0,GLFW.GLFW_MOD_CONTROL);
+					if (((MapCamera)field("cam")).slot!=(workspace.active()+1)%4) throw new IllegalStateException("切换活动视窗失败");
+					editor.keyPressed(GLFW.GLFW_KEY_TAB,0,GLFW.GLFW_MOD_CONTROL);
+					step=222;
+					wait=8;
+				}
+				case 222 -> {
+					screenshot(mc,"editor-quad");
+					editor.keyPressed(GLFW.GLFW_KEY_SPACE,0,GLFW.GLFW_MOD_CONTROL);
+					if (!(boolean)field("maximized")) throw new IllegalStateException("未最大化视图");
+					editor.keyPressed(GLFW.GLFW_KEY_SPACE,0,GLFW.GLFW_MOD_CONTROL);
+					editor.keyPressed(GLFW.GLFW_KEY_Q,0,GLFW.GLFW_MOD_CONTROL);
+					invoke("stackViews");
+					if (((MapCamera)field("cam")).top()<=ToolScreen.HEADER) throw new IllegalStateException("上下双视图布局错误");
 					editor.keyPressed(GLFW.GLFW_KEY_Q,0,GLFW.GLFW_MOD_CONTROL);
 					editor.keyPressed(GLFW.GLFW_KEY_8,0,0);
 					var camera=(MapCamera)field("cam");
@@ -262,6 +311,13 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					if (!(mc.currentScreen instanceof RidePreview ride)) throw new IllegalStateException("第一人称预览不可用");
 					screenshot(mc,"ride");
 					ride.mouseScrolled(0,0,0,4);
+					ride.keyPressed(GLFW.GLFW_KEY_T,0,0);
+					step=223;
+					wait=8;
+				}
+				case 223 -> {
+					if (!(mc.currentScreen instanceof RidePreview ride)) throw new IllegalStateException("试车视角丢失");
+					screenshot(mc,"ride-simulation");
 					ride.close();
 					var copies=new LocalDrafts(mc,editor.dimension,message->{}).available();
 					if (copies.size()!=1 || !copies.get(0).draft().equals(invoke("draft")) ||
@@ -279,6 +335,59 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					checkUpdates(editor.lastReply().view());
 					checkDraft(mc);
 					checkSelection();
+					editor.tab(Editor.Tab.WORK);
+					editor.send(DESIGN,"take");
+					step=240;
+					wait=4;
+				}
+				case 240 -> {
+					if (editor.lastReply()==null) return;
+					var saved=(View)field("saved");
+					var board=saved.team().design();
+					if (editor.lastReply().action()!=DESIGN || !board.mine() || saved.plan()==null || editor.scene==null)
+						throw new IllegalStateException("取得编辑锁后主稿预览丢失 "+editor.lastReply().message());
+					if (!editor.change(()->editor.edit.route="支线备选"))
+						throw new IllegalStateException("取得编辑锁后未允许编辑");
+					editor.perform(new Request(DESIGN,saved.info().id(),saved.info().version(),editor.draft(),
+						"branch "+board.lease()+" 试算方案",java.util.Map.of(),java.util.List.of()));
+					step=241;
+					wait=3;
+				}
+				case 241 -> {
+					if (editor.lastReply()==null) return;
+					var saved=(View)field("saved");
+					var board=saved.team().design();
+					if (!(boolean)field("dirty") || !saved.info().draft().equals(baseline) || board.schemes().size()!=1 ||
+							!board.schemes().get(0).draft().equals(editor.draft()))
+						throw new IllegalStateException("方案分支覆盖主稿或丢失本地编辑 "+editor.lastReply().message());
+					invoke("back");
+					if (!editor.draft().equals(baseline) || editor.scene==null || (boolean)field("dirty"))
+						throw new IllegalStateException("保存分支后撤销未恢复主稿");
+					click(editor.mapW+editor.sideW-20,57);
+					step=242;
+					wait=4;
+				}
+				case 242 -> {
+					screenshot(mc,"editor-design");
+					var design=((View)field("saved")).team().design();
+					editor.send(DESIGN,"release "+design.lease());
+					step=243;
+					wait=4;
+				}
+				case 243 -> {
+					if (editor.lastReply()==null) return;
+					var design=((View)field("saved")).team().design();
+					if (!design.holder().isEmpty()) throw new IllegalStateException("未释放编辑锁");
+					editor.send(DESIGN,"delete "+design.schemes().get(0).id());
+					step=244;
+					wait=4;
+				}
+				case 244 -> {
+					if (editor.lastReply()==null) return;
+					if (!((View)field("saved")).team().design().schemes().isEmpty())
+						throw new IllegalStateException("删除方案失败");
+					Zongheng.LOGGER.info("纵横客户端测试 · 设计锁、方案分支、主稿保护、撤销和释放通过");
+					editor.tab(Editor.Tab.ROUTE);
 					var cam=(MapCamera)field("cam");
 					var end=baseline.points().get(1).pos();
 					int x=cam.px(end),y=cam.py(end);
@@ -289,7 +398,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					editor.mouseDragged(x,y-36,0,0,-13);
 					if (editor.scene==null) throw new IllegalStateException("调高期间模型消失");
 					wait=5;
-					step++;
+					step=41;
 				}
 				case 41 -> {
 					screenshot(mc,"drag");
@@ -810,6 +919,12 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		editor.keyPressed(GLFW.GLFW_KEY_ENTER,0,0);
 		if (!editor.draft().points().get(1).pos().equals(b.east(3)) || !editor.draft().points().get(2).pos().equals(c.east(3)))
 			throw new IllegalStateException("键盘精确平移未保持直角");
+		editor.keyPressed(GLFW.GLFW_KEY_F9,0,0);
+		if (!editor.modal()) throw new IllegalStateException("无法调整上次操作");
+		editor.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_R,0,GLFW.GLFW_MOD_SHIFT);
+		if (!editor.draft().points().get(1).pos().equals(b.east(6))) throw new IllegalStateException("重复平移失败");
+		invoke("back");
 		editor.layers.toggleLock(0);
 		invoke("back");
 		if (editor.draft().equals(original)) throw new IllegalStateException("撤销修改了锁定线");

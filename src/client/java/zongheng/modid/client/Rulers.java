@@ -32,6 +32,10 @@ final class Rulers {
 	void cancel() { active=false; first=null; }
 	void clear() { first=null; spans.clear(); }
 	int size() { return spans.size(); }
+	Span latest() {
+		if (spans.isEmpty()) throw new IllegalArgumentException("请先按 M 测量两点");
+		return spans.get(spans.size()-1);
+	}
 	void back() {
 		if (first!=null) first=null;
 		else if (!spans.isEmpty()) spans.remove(spans.size()-1);
@@ -97,6 +101,7 @@ final class Rulers {
 			e.label((i+1)+" · "+span.summary(),TEAL);
 			e.paragraph(span.detail(),MUTED);
 			e.pair("定位",()->e.focusRuler(span),"移除",()->spans.remove(span));
+			e.row("转为辅助线或辅助点",()->e.layers.modeling.ruler(e,span));
 		}
 	}
 }

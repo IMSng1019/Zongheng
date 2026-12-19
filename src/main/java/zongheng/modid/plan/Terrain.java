@@ -2,8 +2,11 @@ package zongheng.modid.plan;
 
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
+import zongheng.modid.Model.Cell;
+import zongheng.modid.Model.Plan;
 
 import java.util.Set;
+import java.util.function.Predicate;
 
 /** Immutable, permission-filtered view of the surveyed area. Never generates chunks. */
 @FunctionalInterface
@@ -22,6 +25,11 @@ public interface Terrain {
 	/** Protected, reserved or outside the world. */
 	default boolean blocked(BlockPos p) {
 		return false;
+	}
+
+	/** A completed layout can claim a compatible junction or share an end cross-section. */
+	default Predicate<Cell> blockedCells(Plan candidate) {
+		return cell->blocked(cell.pos());
 	}
 
 	/** Whether water covers the supporting surface. */

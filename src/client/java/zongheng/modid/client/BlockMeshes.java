@@ -14,13 +14,14 @@ import java.util.*;
 
 /** Static models use section-local coordinates. Only the camera matrix changes during a pan. */
 final class BlockMeshes implements AutoCloseable {
-	private BlockMeshes secondary;
+	private final BlockMeshes[] others=new BlockMeshes[3];
 
 	// A split view must not evict and rebake the other pane's GPU buffers every frame.
 	BlockMeshes forView(MapCamera cam) {
-		if (cam.left()==0) return this;
-		if (secondary==null) secondary=new BlockMeshes();
-		return secondary;
+		if (cam.slot==0) return this;
+		int slot=cam.slot-1;
+		if (others[slot]==null) others[slot]=new BlockMeshes();
+		return others[slot];
 	}
 
 	private record Batch(List<Cell> cells,MapMesh mesh) {}
@@ -118,8 +119,10 @@ final class BlockMeshes implements AutoCloseable {
 	}
 
 	@Override public void close() {
-		if (secondary!=null) secondary.close();
-		secondary=null;
+		for (int i=0;i<others.length;i++) {
+			if (others[i]!=null) others[i].close();
+			others[i]=null;
+		}
 		release();
 	}
 

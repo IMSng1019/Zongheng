@@ -14,6 +14,7 @@ import zongheng.modid.plan.TrackSafety;
 import zongheng.modid.template.Material;
 
 import java.util.*;
+import java.util.function.Predicate;
 
 final class Site implements Terrain {
 	private static final ChunkTicketType<ChunkPos> VISIT=ChunkTicketType.create("zongheng",Comparator.comparingLong(ChunkPos::toLong),60);
@@ -28,7 +29,7 @@ final class Site implements Terrain {
 	final List<BlockPos> columns = new ArrayList<>();
 	final Set<Long> flooded=new HashSet<>();
 	final Map<Long,BitSet> solids = new HashMap<>();
-	final List<Map<Long,Cell>> reserved = new ArrayList<>();
+	final List<SharedJunctions.Reservation> reserved = new ArrayList<>();
 	final double west, east, north, south;
 	final int top;
 	int level;
@@ -71,12 +72,26 @@ final class Site implements Terrain {
 		return bits!=null && pos.getY()>=floor && bits.get(pos.getY()-floor);
 	}
 
-	public boolean blocked(BlockPos pos) {
+	private boolean forbidden(BlockPos pos) {
 		if (pos.getY()<floor || pos.getY()>=top || pos.getX()<west || pos.getX()>=east ||
 				pos.getZ()<north || pos.getZ()>=south) return true;
 		for (var box:config.protectedAreas) if (box.contains(p.dimension,pos)) return true;
-		for (var index:reserved) if (index.containsKey(pos.asLong())) return true;
 		return false;
+	}
+
+	public boolean blocked(BlockPos pos) {
+		if (forbidden(pos)) return true;
+		for (var r:reserved) if (r.cells().containsKey(pos.asLong())) return true;
+		return false;
+	}
+
+	@Override public Predicate<Cell> blockedCells(Plan candidate) {
+		var checks=reserved.stream().map(r->r.blocked(candidate)).toList();
+		return cell->{
+			if (forbidden(cell.pos())) return true;
+			for (var check:checks) if (check.test(cell)) return true;
+			return false;
+		};
 	}
 
 	public int bottom() { return floor; }
@@ -102,7 +117,8 @@ final class Site implements Terrain {
 		}
 		if (auto) widen(points);
 		for (Project other:projects) {
-			if (other.active() && !other.id.equals(p.id) && other.dimension.equals(p.dimension)) reserved.add(other.index());
+			if (other.active() && !other.id.equals(p.id) && other.dimension.equals(p.dimension))
+				reserved.add(new SharedJunctions.Reservation(other.index(),other.draft,other.plan,compatible(other)));
 			if (!compatible(other)) continue;
 			List<BlockPos> centers=other.plan.centers();
 			var breaks=other.draft.centerBreaks();
@@ -159,8 +175,7 @@ final class Site implements Terrain {
 	}
 
 	private boolean compatible(Project other) {
-		return other.stage==Stage.OPEN && !other.id.equals(p.id) && p.draft.width()==other.draft.width()
-			&& other.dimension.equals(p.dimension);
+		return SharedJunctions.compatible(other,p);
 	}
 
 	private static boolean same(BlockPos a,BlockPos b) {
@@ -308,19 +323,17 @@ final class Site implements Terrain {
 
 	void begin() {
 		i=0;
+		if (p.draft!=null && (routing || !p.plan.centers().isEmpty()) && p.plan.issues().stream().noneMatch(Issue::blocking)) {
+			try {
+				RoadGeometry.requirePassage(p);
+			} catch (IllegalArgumentException broken) {
+				unsafe=true;
+				problem(p.plan.centers().isEmpty()?BlockPos.ORIGIN:p.plan.centers().get(0),"静态通行检查 · "+broken.getMessage());
+			}
+		}
 		for (Project other:projects) {
 			if (!compatible(other) || p.plan.junctions().isEmpty()) continue;
-			var along=new HashSet<>(other.plan.centers());
-			for (BlockPos joint:p.plan.junctions()) {
-				int range=p.draft.width()==0?12:p.draft.width()/2+1;
-				if (other.plan.junctions().stream().anyMatch(a->a.getSquaredDistance(joint)<(range+13)*(range+13))) continue;
-				if (other.draft.points().stream().anyMatch(a->a.station() && a.pos().getSquaredDistance(joint)<32*32)) continue;
-				for (Direction d:List.of(Direction.SOUTH,Direction.EAST)) {
-					boolean straight=true;
-					for (int n=-range;n<=range;n++) if (!along.contains(joint.offset(d,n))) { straight=false; break; }
-					if (straight) intersections.computeIfAbsent(other,k->new HashSet<>()).add(joint);
-				}
-			}
+			intersections.put(other,SharedJunctions.intersections(other.draft,other.plan,p.plan));
 		}
 		need=p.ledger.consumed();
 		for (Filter f:p.plan.filters()) {
@@ -369,6 +382,15 @@ final class Site implements Terrain {
 			}
 			BlockState old=world.getBlockState(pos);
 			if (!routing) survey=31*survey+key+Block.getRawIdFromState(old);
+			if (cell!=null && p.stage==Stage.OPEN && p.audit.owners.containsKey(key)) {
+				if (Audit.check(world,p,cell,pos)==Audit.Result.OK) {
+					if (!old.isAir()) keep.add(key);
+				} else {
+					blocked.add(key);
+					problem(pos,"共用路口异常，请由接入工程复核维修");
+				}
+				continue;
+			}
 			if (cell!=null && index<p.cursor && cell.state().getBlock() instanceof AbstractRailBlock) {
 				Direction high=TrackSafety.uphill(cell.state());
 				if (!cell.state().canPlaceAt(world,pos) || high!=null && !Block.hasTopRim(world,pos.offset(high))) {
@@ -396,7 +418,7 @@ final class Site implements Terrain {
 				Cell occupied=other.index().get(key);
 				if (occupied==null) continue;
 				if (compatible(other) && (matches(cell,old) && occupied.state()==cell.state()
-					|| !occupied.pier() && !Material.machine(occupied.state()) && joinAt(other,pos))) continue;
+					|| SharedJunctions.covers(intersections.getOrDefault(other,Set.of()),p.draft.width(),occupied))) continue;
 				conflict=true;
 				blocked.add(key);
 				if (collision==null) collision="工程占地或净空重叠 "+pos.toShortString()+"，请调整线路或使用兼容接口";
@@ -427,12 +449,4 @@ final class Site implements Terrain {
 		return true;
 	}
 
-	boolean joinAt(Project other,BlockPos pos) {
-		int range=p.draft.width()==0?12:p.draft.width()/2+1;
-		for (BlockPos a:intersections.getOrDefault(other,Set.of())) {
-			if (Math.abs(a.getX()-pos.getX())<=range && Math.abs(a.getZ()-pos.getZ())<=range &&
-					pos.getY()>=a.getY()-2 && pos.getY()<=a.getY()+3) return true;
-		}
-		return false;
-	}
 }

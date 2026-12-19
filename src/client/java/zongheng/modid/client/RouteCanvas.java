@@ -77,7 +77,7 @@ final class RouteCanvas {
 				cam.line(g,a.pos(),alt,1,0xa5fcbf60);
 				cam.line(g,alt,b.pos(),1,0xa5fcbf60);
 			}
-			int c = previous ? RED : edit.selected == i && edit.segment ? GOLD : 0xd46bffe0;
+			int c = previous ? RED : edit.selected == i && edit.segment ? GOLD : layers.color(i);
 			if (!previous && layers.locked(i)) c=MUTED;
 			if (cam.blockScale() && !centers.isEmpty() && to<centers.size()) {
 				// Inclines can have long level approaches. Follow the same blocks used for snapping.
@@ -140,9 +140,21 @@ final class RouteCanvas {
 			var p=edit.points.get(i).pos();
 			if (!layers.handle(i) || layers.locked(i) || !cam.visible(p) || !clip.contains(p) || edit.includes(i)) continue;
 			int x=cam.px(p), y=cam.py(p);
-			if (x>=Math.min(x0,x1) && x<=Math.max(x0,x1) && y>=Math.min(y0,y1) && y<=Math.max(y0,y1))
-				edit.toggle(i);
+			if (x<Math.min(x0,x1) || x>Math.max(x0,x1) || y<Math.min(y0,y1) || y>Math.max(y0,y1)) continue;
+			if (!cam.inside(x,y) || !layers.modeling.through && behindOtherHandle(i,x,y,p)) continue;
+			edit.toggle(i);
 		}
+	}
+
+	private boolean behindOtherHandle(int index,int x,int y,BlockPos p) {
+		if (screen!=null && screen.modelOccludes(cam,x,y,p)) return true;
+		for (int i=0;i<edit.points.size();i++) {
+			if (i==index || !layers.handle(i)) continue;
+			var q=edit.points.get(i).pos();
+			if (!cam.visible(q) || !clip.contains(q) || cam.depth(q)<=cam.depth(p)) continue;
+			if (Math.abs(cam.px(q)-x)<=4 && Math.abs(cam.py(q)-y)<=4) return true;
+		}
+		return false;
 	}
 
 	// Snap to the actual surveyed height. During a drag the neighboring legs move too.
@@ -282,7 +294,7 @@ final class RouteCanvas {
 			for (int i=-radius;i<=length+radius;i++) {
 				var p=estimate(a,b,length,run,i);
 				int x=cam.px(p),y=cam.py(p);
-				if (!cam.visible(p) || x < cam.left()-margin || x>cam.left()+cam.width()+margin || y<HEADER-margin || y>HEADER+cam.height()+margin) continue;
+				if (!cam.visible(p) || x < cam.left()-margin || x>cam.left()+cam.width()+margin || y<cam.top()-margin || y>cam.top()+cam.height()+margin) continue;
 				for (int side=-radius;side<=radius;side++) {
 					if (edit.gauge==0 && side==0) continue;
 					// Extend the outside lane through the bend and trim the inside one to the same corner.

@@ -176,9 +176,10 @@ public final class AutoPlanner {
 		for (var issue : plan.issues()) if (issue.blocking()) throw new IllegalArgumentException(issue.reason());
 		if (plan.cells().isEmpty() || plan.centers().size() < 2) throw new IllegalArgumentException("空方案");
 		int clearance = 0;
+		var blocked=terrain.blockedCells(plan);
 		for (var cell : plan.cells()) {
 			BlockPos p = cell.pos();
-			if (terrain.blocked(p)) throw new IllegalArgumentException("经过保护区、已占用道路或边界 " + p.toShortString());
+			if (blocked.test(cell)) throw new IllegalArgumentException("经过保护区、已占用道路或边界 " + p.toShortString());
 			if (terrain.ground(p.getX(),p.getZ()) == Terrain.UNKNOWN) throw new IllegalArgumentException("方案侧方待勘察 " + p.toShortString());
 			if (terrain.solid(p)) clearance++;
 		}

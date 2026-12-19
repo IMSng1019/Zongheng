@@ -32,6 +32,13 @@ final class ViewUpdates {
 		return reply.catalog(List.copyOf(result),presets);
 	}
 
+	/** A design-only reply carries no plan and must not reset a dirty preview or its undo history. */
+	static View withTeam(View v,Team team) {
+		return new View(v.info(),v.plan(),v.before(),v.previous(),v.need(),v.given(),v.mine(),v.keep(),v.blocked(),
+			v.unknown(),v.underwater(),v.added(),v.released(),v.beforeCells(),v.beforeVersion(),
+			v.beforeStops(),v.beforeFilters(),v.survey(),team);
+	}
+
 	static View history(View current,View old) {
 		if (current==null || !old.info().id().equals(current.info().id()) ||
 				current.beforeVersion()!=old.beforeVersion() || old.beforeCells()==null) return null;

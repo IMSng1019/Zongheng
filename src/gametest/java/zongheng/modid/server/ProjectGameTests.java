@@ -6,11 +6,173 @@ import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.test.*;
 import net.minecraft.util.math.*;
 import zongheng.modid.Model.*;
+import zongheng.modid.plan.RoutePlanner;
+import zongheng.modid.plan.Terrain;
 import zongheng.modid.template.Templates;
 import java.util.*;
 import java.nio.file.Path;
 
 public class ProjectGameTests implements FabricGameTest {
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=720,batchId="phases")
+	public void twoCommissionedRevisions(TestContext t) {
+		var world=t.getWorld();
+		var origin=t.getAbsolutePos(new BlockPos(2,1,2)).withY(302);
+		var owner=SurvivalGameTests.player(world,"Stages",true,origin);
+		for (int z=-2;z<19;z++) for (int x=-5;x<=5;x++)
+			world.setBlockState(origin.add(x,-2,z),Blocks.STONE.getDefaultState());
+		var full=new Draft("两期冰道","default",5,List.of(0,8,16).stream()
+			.map(z->new Point(origin.south(z),false,true,"")).toList(),Map.of(),Map.of());
+		var store=storage();
+		var works=new Works(world.getServer(),new Config(),store,id->owner);
+		class Steps {
+			int step;
+			Project previous;
+			void send(Project p,Action a,Draft d,String text) {
+				works.receive(owner,new Request(a,p==null?"":p.id,p==null?0:p.version,d,text,Map.of(),List.of()));
+			}
+			void run() {
+				works.tick();
+				var p=store.data.projects.values().stream().findFirst().orElse(null);
+				if (p==null || p.busy || p.stage==Stage.BUILDING || p.stage==Stage.BUILT) return;
+				switch (step++) {
+					case 0 -> send(p,Action.TEAM,null,"phases 2");
+					case 1 -> {
+						t.assertTrue(p.phases!=null,"未创建分期");
+						send(p,Action.SUBMIT,p.phases.stage(0),"");
+					}
+					case 2,5 -> {
+						t.assertTrue(p.stage==Stage.READY && p.blocked.isEmpty(),"本期未能就绪 "+p.stage+" "+p.problems);
+						if (step==3) t.assertTrue(p.plan.centers().size()==9 && !p.index().containsKey(origin.south(16).asLong()),
+							"第一期提前占用了远端");
+						else t.assertTrue(p.operating==previous && !p.keep.isEmpty() && p.plan.centers().size()==17,
+							"续期没有沿用原路或丢失原运营版");
+						p.need.forEach((id,n)->p.ledger.give(p.owner,id,n));
+						send(p,Action.START,null,"");
+					}
+					case 3,6 -> {
+						t.assertTrue(p.stage==Stage.LOADED,"未完成本期建设 "+p.stage+" "+p.note);
+						send(p,Action.VERIFY,null,"");
+					}
+					case 4 -> {
+						t.assertTrue(p.stage==Stage.OPEN && p.phases!=null,"一期未通车");
+						previous=p;
+						send(p,Action.SUBMIT,full,"");
+					}
+					case 7 -> {
+						works.close();
+						var reloaded=new Store(store.dir).data.projects.get(p.id);
+						t.assertTrue(reloaded.stage==Stage.OPEN && reloaded.version==3 && reloaded.operating==null &&
+							reloaded.phases.index(reloaded.draft)==1 && reloaded.draft.equals(full),"分期交接或重载失败");
+						t.complete();
+					}
+				}
+			}
+		}
+		var steps=new Steps();
+		steps.send(null,Action.SAVE,full,"");
+		t.runAtEveryTick(steps::run);
+	}
+
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=120)
+	public void staticPassageBeforeConstruction(TestContext t) {
+		var world=t.getWorld();
+		var at=t.getAbsolutePos(new BlockPos(2,1,2)).withY(284);
+		var player=SurvivalGameTests.player(world,"InspectTrack",true,at);
+		var p=new Project();
+		p.dimension=world.getRegistryKey().getValue().toString();
+		p.owner=player.getUuid();
+		p.draft=straight(at,"default",5);
+		var plan=RoutePlanner.plan(p.draft,Templates.defaults(),(x,z)->283,8000);
+		var gap=at.south(4);
+		p.plan=new Plan(plan.cells().stream().filter(c->!c.pos().equals(gap)).toList(),
+			List.of(),List.of(),plan.centers(),List.of());
+		for (var c:plan.cells()) p.surveyed.add(new ChunkPos(c.pos()).toLong());
+		for (var stage:List.of(Stage.DRAFT,Stage.READY)) {
+			p.stage=stage;
+			var site=new Site(player,p,new Config(),List.of());
+			if (stage==Stage.DRAFT) site.route();
+			site.begin();
+			t.assertTrue(site.check(20000) && site.unsafe && p.problems.stream().anyMatch(i->i.blocking() &&
+				i.reason().contains("静态通行检查")),"预览或开工前没有显示缺口 "+p.problems);
+		}
+		t.complete();
+	}
+
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=120)
+	public void sharedJunctionHandover(TestContext t) {
+		var world=t.getWorld();
+		var at=t.getAbsolutePos(new BlockPos(3,1,3)).withY(296);
+		var owner=SurvivalGameTests.player(world,"JunctionOwner",true,at);
+		var visitor=SurvivalGameTests.player(world,"SideBuilder",false,at);
+		var store=storage();
+		var main=new Project();
+		var side=new Project();
+		var cfg=new Config();
+		main.owner=owner.getUuid();
+		side.owner=visitor.getUuid();
+		side.dimension=main.dimension=world.getRegistryKey().getValue().toString();
+		main.draft=new Draft("干线","default",5,List.of(new Point(at.west(14),false,true,""),
+			new Point(at.east(14),false,true,"")),Map.of(),Map.of());
+		side.draft=new Draft("侧线","default",5,List.of(new Point(at.north(14),false,true,""),
+			new Point(at,false,true,"")),Map.of(),Map.of());
+		main.stage=Stage.OPEN;
+		side.stage=Stage.READY;
+		main.plan=RoutePlanner.plan(main.draft,Templates.defaults(),(x,z)->295,8000);
+		side.plan=RoutePlanner.plan(side.draft,Templates.defaults(),new Terrain() {
+			public int ground(int x,int z) { return 295; }
+			public Set<Direction> connections(BlockPos pos,int width) {
+				return at.equals(pos)?Set.of(Direction.WEST,Direction.EAST):Set.of();
+			}
+		},8000);
+		var opening=side.plan.cells().stream().filter(c->c.state().isAir()).map(c->c.pos())
+			.filter(pos->main.index().containsKey(pos.asLong()) && main.index().get(pos.asLong()).state().isOf(Blocks.SMOOTH_STONE))
+			.findFirst().orElseThrow();
+		long key=opening.asLong();
+		var flags=Block.NOTIFY_LISTENERS|Block.FORCE_STATE|Block.SKIP_DROPS;
+		for (var p:List.of(main,side)) {
+			p.version=1;
+			store.data.projects.put(p.id,p);
+			store.write(p.file(),p.plan);
+			for (var c:p.plan.cells()) {
+				p.surveyed.add(new ChunkPos(c.pos()).toLong());
+				world.setBlockState(c.pos(),c.state(),flags);
+			}
+			p.cursor=p.plan.cells().size();
+		}
+		var site=new Site(owner,side,cfg,List.of(main));
+		site.begin();
+		t.assertTrue(site.check(20000) && !site.unsafe && !site.conflict && side.blocked.isEmpty(),"接入不兼容 "+side.problems);
+		cfg.protectedAreas=List.of(new Config.Box(side.dimension,opening.getX(),opening.getY(),opening.getZ(),
+			opening.getX(),opening.getY(),opening.getZ()));
+		var protectedSite=new Site(owner,side,cfg,List.of(main));
+		protectedSite.route();
+		t.assertTrue(protectedSite.blockedCells(side.plan).test(side.index().get(key)),"智能选线接入绕过禁建区");
+		cfg.protectedAreas=List.of();
+		SharedJunctions.refresh(store.data.projects.values());
+		main.faults.add(key);
+		Maintenance.handle(main,owner,cfg,store,"scan");
+		t.assertTrue(main.repair.cells().isEmpty(),"待验收接入口被列为可补建");
+		side.stage=Stage.OPEN;
+		SharedJunctions.refresh(store.data.projects.values());
+		t.assertTrue(main.repair==null && main.audit.inspect(world,main,20000) && main.faults.isEmpty(),"旧线误报开口损坏 "+main.faults);
+		store.save();
+		var loaded=new Store(store.dir);
+		var old=loaded.data.projects.get(main.id);
+		var replacement=loaded.data.projects.get(side.id);
+		try (var works=new Works(world.getServer(),cfg,loaded)) {
+			t.assertTrue(old.audit.owners.get(key)==replacement,"重启丢失路口归属");
+			world.setBlockState(opening,Blocks.STONE.getDefaultState(),flags);
+			t.assertTrue(Audit.check(world,old,old.index().get(key),opening)==Audit.Result.CLEARANCE,"共用接入口真实阻挡未报告");
+			world.setBlockState(opening,Blocks.AIR.getDefaultState(),flags);
+			works.receive(visitor,new Request(Action.RETIRE,main.id,1,null,"",Map.of(),List.of()));
+			t.assertTrue(old.stage==Stage.OPEN,"接入方获得了停用原线路权限");
+			works.receive(owner,new Request(Action.RETIRE,side.id,1,null,"",Map.of(),List.of()));
+			t.assertTrue(replacement.stage==Stage.RETIRED && !old.audit.held.contains(key),"停用后未释放接管");
+			t.assertTrue(Audit.check(world,old,old.index().get(key),opening)==Audit.Result.STRUCTURE,"未恢复主线原始方案");
+		}
+		t.complete();
+	}
+
 	static Store storage() {
 		return new Store(Path.of("cases",UUID.randomUUID().toString()));
 	}

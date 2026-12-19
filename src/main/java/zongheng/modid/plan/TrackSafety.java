@@ -10,6 +10,7 @@ import zongheng.modid.Model.Cell;
 import zongheng.modid.template.Material;
 
 import java.util.*;
+import java.util.function.BiConsumer;
 
 /** Runs on the assembled layout, so a seam may supply power from the neighbouring piece. */
 public final class TrackSafety {
@@ -65,21 +66,46 @@ public final class TrackSafety {
 				: up.getAxis()==d.getAxis();
 	}
 
-	static void inspect(Layout l,int width) {
-		if (width!=0) return;
+	public static void connect(Map<BlockPos,RailShape> tracks,Set<BlockPos> switches,BiConsumer<BlockPos,BlockPos> edge) {
+		for (var entry : tracks.entrySet()) {
+			BlockPos a = entry.getKey();
+			for (Direction d : List.of(Direction.SOUTH, Direction.EAST)) {
+				int rise = height(entry.getValue(), d, switches.contains(a));
+				if (rise < 0) continue;
+				for (int offset = 0; offset <= 1; offset++) {
+					BlockPos b = a.offset(d).up(rise - offset);
+					var other = tracks.get(b);
+					if (other != null && height(other, d.getOpposite(), switches.contains(b)) == offset) {
+						edge.accept(a,b);
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	/** Relative exit elevation, or -1 when this rail does not connect on that side. */
+	static int height(RailShape shape, Direction d, boolean junction) {
+		if (shape.isAscending()) {
+			Direction up = switch (shape) {
+				case ASCENDING_NORTH -> Direction.NORTH;
+				case ASCENDING_SOUTH -> Direction.SOUTH;
+				case ASCENDING_EAST -> Direction.EAST;
+				default -> Direction.WEST;
+			};
+			return up == d ? 1 : up.getOpposite() == d ? 0 : -1;
+		}
+		if (shape == RailShape.NORTH_SOUTH) return d.getAxis() == Direction.Axis.Z ? 0 : -1;
+		if (shape == RailShape.EAST_WEST) return d.getAxis() == Direction.Axis.X ? 0 : -1;
+		return junction || shape.asString().contains(d.asString()) ? 0 : -1;
+	}
+
+	static Set<BlockPos> reached(Layout l) {
 		Set<BlockPos> reached=new HashSet<>();
 		Deque<BlockPos> queue=new ArrayDeque<>();
-		List<Cell> traction=new ArrayList<>();
 		for (Cell c:l.targets.values()) {
-			BlockState s=c.state();
-			if (!(s.getBlock() instanceof AbstractRailBlock)) continue;
-			BlockPos p=c.pos();
-			if (!Material.supportsRail(at(l,p.down()))) l.error(p,"轨基顶面无法支撑铁轨，请更换完整轨基 · "+c.source());
-			Direction up=uphill(s);
-			if (up!=null && !Material.supportsRail(at(l,p.offset(up)))) l.error(p,"坡轨上端缺少承托方块 · "+c.source());
-			if (!s.isOf(Blocks.POWERED_RAIL)) continue;
-			boolean controlledRail=l.controlledRails.contains(p.asLong());
-			if (!controlledRail) traction.add(c);
+			if (!c.state().isOf(Blocks.POWERED_RAIL)) continue;
+			var p=c.pos();
 			if (direct(l,p) && reached.add(p)) queue.add(p);
 		}
 		// Breadth first, limited to vanilla's eight adjacent powered rails.
@@ -101,7 +127,25 @@ public final class TrackSafety {
 				}
 			}
 		}
-		for (Cell c:traction) if (!reached.contains(c.pos())) {
+		return reached;
+	}
+
+	static String supportProblem(Layout l,Cell c) {
+		var p=c.pos();
+		if (!Material.supportsRail(at(l,p.down()))) return "轨基顶面无法支撑铁轨，请更换完整轨基";
+		Direction up=uphill(c.state());
+		if (up!=null && !Material.supportsRail(at(l,p.offset(up)))) return "坡轨上端缺少承托方块";
+		return "";
+	}
+
+	static void inspect(Layout l,int width) {
+		if (width!=0) return;
+		var reached=reached(l);
+		for (Cell c:l.targets.values()) {
+			if (!(c.state().getBlock() instanceof AbstractRailBlock)) continue;
+			var support=supportProblem(l,c);
+			if (!support.isEmpty()) l.error(c.pos(),support+" · "+c.source());
+			if (!c.state().isOf(Blocks.POWERED_RAIL) || l.controlledRails.contains(c.pos().asLong()) || reached.contains(c.pos())) continue;
 			boolean circuit=false;
 			for (Direction d:Direction.values()) {
 				BlockState nearby=at(l,c.pos().offset(d));

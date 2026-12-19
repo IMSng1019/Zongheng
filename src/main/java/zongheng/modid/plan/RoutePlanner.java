@@ -237,8 +237,15 @@ public final class RoutePlanner {
 			}
 		}
 		var profiles = new HashMap<String,Span>();
+		int head=0,tail=-1;
 		for (int i = 0; i < legs.size(); i++) {
 			Leg leg = legs.get(i);
+			if (i>tail) {
+				head=tail=i;
+				while (tail+1<legs.size() && legs.get(tail+1).strand==leg.strand) tail++;
+			}
+			Leg opening=legs.get(head), closing=legs.get(tail);
+			boolean ring=head<tail && opening.a.equals(closing.b);
 			parts = catalogs.get(leg.preset);
 			Span span = profiles.computeIfAbsent(leg.preset,k -> new Span(this));
 			// A later leg can cross the same X/Z at another height.
@@ -249,23 +256,32 @@ public final class RoutePlanner {
 			// Adjacent legs share a block, not an interval. A rising leg
 			// needs its low cell for the first unit of grade. Transfer that
 			// cell from the preceding level run or uphill cap exactly once.
-			boolean first = i == 0 || legs.get(i - 1).strand != leg.strand;
-			boolean last = i + 1 == legs.size() || legs.get(i + 1).strand != leg.strand;
+			boolean first = i==head, last = i==tail;
 			boolean rising = leg.b.getY() > leg.a.getY();
-			boolean nextRises = !last && legs.get(i + 1).b.getY() > leg.b.getY();
-			boolean previousRises = !first && legs.get(i - 1).a.getY() < leg.a.getY();
-			if (start == 0 && !first && !rising && !previousRises) start++;
-			if (end == leg.run && (nextRises || rising && !last)) end--;
+			boolean nextRises = (!last || ring) && legs.get(last?head:i+1).b.getY() > leg.b.getY();
+			boolean previousRises = (!first || ring) && legs.get(first?tail:i-1).a.getY() < leg.a.getY();
+			if (start == 0 && (!first || ring) && !rising && !previousRises) start++;
+			if (end == leg.run && (nextRises || rising && (!last || ring))) end--;
 			if (leg.a.getY() != leg.b.getY()) {
 				span.slope(leg.a.offset(leg.dir, start), leg.dir, end - start + 1, leg.b.getY() - leg.a.getY(),
 						end == leg.run, start == 0);
 			} else {
+				// Cut one continuous straight template run through the closing seam.
+				// Keep the two original centre ranges for chainage and control lookup.
+				if (ring && (first || last) && opening.dir==closing.dir && opening.preset.equals(closing.preset)
+						&& opening.b.getY()==opening.a.getY() && closing.a.getY()==opening.a.getY()) {
+					if (first) end=-1;
+					else {
+						end=leg.run+opening.run;
+						while (end>=start && reserved.contains(leg.a.offset(leg.dir,end))) end--;
+					}
+				}
 				int run = start;
 				for (int j = start; j <= end + 1; j++) {
 					if (j <= end && !reserved.contains(leg.a.offset(leg.dir, j))) continue;
 					if (run < j) span.flat(leg.a.offset(leg.dir, run), leg.dir, j - run,
-							i == 0 && run == 0 && links.get(leg.a).size() == 1,
-							last && j > leg.run && links.get(leg.b).size() == 1);
+							!ring && i == 0 && run == 0 && links.get(leg.a).size() == 1,
+							!ring && last && j > leg.run && links.get(leg.b).size() == 1);
 					run = j + 1;
 				}
 			}

@@ -11,7 +11,9 @@ import java.util.function.Predicate;
 /** Mutable client edit session. History stores whole immutable drafts, including leg presets. */
 final class RouteDraft {
 	private static final String SEGMENT="@segment.";
-	private final Deque<Draft> undo=new ArrayDeque<>(), redo=new ArrayDeque<>();
+	private record Entry(Draft draft,int selected,boolean segment,Set<Integer> group) {}
+	private final Deque<Entry> undo=new ArrayDeque<>(), redo=new ArrayDeque<>();
+	private Entry pending;
 	final List<Point> points=new ArrayList<>();
 	final Map<Long,String> names=new HashMap<>();
 	final Map<String,String> choices=new HashMap<>();
@@ -25,6 +27,7 @@ final class RouteDraft {
 	}
 
 	void reset(Draft draft) {
+		pending=null;
 		load(draft);
 		undo.clear();
 		redo.clear();
@@ -50,10 +53,29 @@ final class RouteDraft {
 		group.addAll(preview.group);
 	}
 
+	// Mouse drags can publish dozens of intermediate drafts. Only mouse-down creates an entry.
+	void remember(Draft before) {
+		pending=new Entry(before,selected,segment,Set.copyOf(group));
+	}
+
+	private void restore(Entry entry) {
+		load(entry.draft);
+		select(entry.selected,entry.segment);
+		group.addAll(entry.group);
+	}
+
+	void rollback(Draft before) {
+		if (pending!=null && pending.draft==before) restore(pending);
+		else load(before);
+		pending=null;
+	}
+
 	boolean changed(Draft previous) {
+		var entry=pending;
+		pending=null;
 		if (previous.equals(snapshot())) return false;
 		redo.clear();
-		undo.push(previous);
+		undo.push(entry!=null && entry.draft==previous?entry:new Entry(previous,previous.points().size()-1,false,Set.of()));
 		if (undo.size()>80) undo.removeLast();
 		return true;
 	}
@@ -67,9 +89,10 @@ final class RouteDraft {
 		if (from.isEmpty()) return false;
 		var current=snapshot();
 		// A layer lock applied after an edit must not consume the pending history entry.
-		validate.accept(current,from.peek());
-		(forward?undo:redo).push(current);
-		load(from.pop());
+		validate.accept(current,from.peek().draft);
+		pending=null;
+		(forward?undo:redo).push(new Entry(current,selected,segment,Set.copyOf(group)));
+		restore(from.pop());
 		return true;
 	}
 
@@ -167,12 +190,16 @@ final class RouteDraft {
 		}
 		for (var point:points) if (!point.junction().isEmpty())
 			label(labels,destinations.get(point.pos()),point.junction().strip());
-		names.clear();
-		names.putAll(labels);
+		var candidate=new ArrayList<>(points);
 		next.forEach((i,to)->{
 			Point p=points.get(i);
-			points.set(i,new Point(to,p.station(),p.xFirst(),p.junction(),p.branchStart()));
+			candidate.set(i,new Point(to,p.station(),p.xFirst(),p.junction(),p.branchStart()));
 		});
+		checkEdited(points,candidate,labels);
+		names.clear();
+		names.putAll(labels);
+		points.clear();
+		points.addAll(candidate);
 	}
 
 	// A surveyed junction may be inside a span without its own control point.
@@ -247,7 +274,7 @@ final class RouteDraft {
 			if (id.equals(base)) next.remove(SEGMENT+leg());
 			else next.put(SEGMENT+leg(),id);
 		} else {
-			next.keySet().removeIf(key->!key.startsWith(SEGMENT) && !key.equals("@strategy"));
+			next.keySet().removeIf(key->!key.startsWith(SEGMENT) && !key.equals("@strategy") && !decoration(key));
 		}
 		var presets=new HashSet<>(Set.of(base));
 		next.forEach((key,value)->{ if (key.startsWith(SEGMENT)) presets.add(value); });
@@ -297,7 +324,8 @@ final class RouteDraft {
 	Draft window() {
 		var slice=copy();
 		var options=new HashMap<>(choices);
-		options.keySet().removeIf(key->key.startsWith(SEGMENT));
+		options.keySet().removeIf(key->key.startsWith(SEGMENT) || decoration(key));
+		copyDecoration(choices,options,strandNumber(first()),0);
 		for (int i=0;i<slice.presets().size();i++) {
 			var version=slice.presets().get(i);
 			if (!version.equals(preset)) options.put(SEGMENT+i,version);
@@ -331,7 +359,8 @@ final class RouteDraft {
 				if (station && !junction.isEmpty()) throw new IllegalArgumentException("车站和路口不能重叠");
 			}
 			if (!junction.isEmpty()) label(labels,pos,junction);
-			result.add(new Point(pos,station,source.xFirst(),junction));
+			boolean anchor=join && first==result.size() && end.branchStart();
+			result.add(new Point(pos,station,source.xFirst(),anchor?"":junction,anchor));
 		}
 		copy.names().forEach((key,name)->{
 			BlockPos pos=BlockPos.fromLong(key).add(delta);
@@ -344,6 +373,8 @@ final class RouteDraft {
 		}
 		Draft next=new Draft(route,preset,gauge,result,versions,labels);
 		next.presets();
+		next.validateBranches();
+		checkEdited(points,result,labels);
 		load(next);
 		for (int i=first;i<points.size();i++) group.add(i);
 	}
@@ -367,6 +398,23 @@ final class RouteDraft {
 		if (id!=null) choices.put(SEGMENT+to,id);
 	}
 
+	int strandNumber(int index) {
+		int n=0;
+		for (int i=1;i<=index && i<points.size();i++) if (points.get(i).branchStart()) n++;
+		return n;
+	}
+
+	static boolean decoration(String key) {
+		return key.startsWith("@label.") || key.startsWith("@color.");
+	}
+
+	private static void copyDecoration(Map<String,String> from,Map<String,String> to,int old,int next) {
+		for (var key:List.of("@label.","@color.")) {
+			String value=from.get(key+old);
+			if (value!=null) to.put(key+next,value);
+		}
+	}
+
 	void delete() {
 		if (group.isEmpty()) return;
 		var remove=new TreeSet<>(group);
@@ -380,6 +428,18 @@ final class RouteDraft {
 		var remaining=new ArrayList<>(points);
 		for (int i:remove.descendingSet()) remaining.remove(i);
 		new Draft(route,preset,gauge,remaining,choices,names).validateBranches();
+		// Discard only automatic names whose third arm actually disappeared. A
+		// surveyed connection to another project may never have had a local fork.
+		var old=List.copyOf(points);
+		var decorations=new HashMap<String,String>();
+		for (int i=0,n=0,j=0;i<points.size();n++) {
+			int start=i;
+			while (!end(i)) i++;
+			if (remove.subSet(start,true,i,true).size()<i-start+1) copyDecoration(choices,decorations,n,j++);
+			i++;
+		}
+		choices.keySet().removeIf(RouteDraft::decoration);
+		choices.putAll(decorations);
 		int first=group.first();
 		for (int i:remove.descendingSet()) {
 			int last=points.size()-1;
@@ -387,7 +447,12 @@ final class RouteDraft {
 			for (int j=i+1;j<last;j++) shift(j,j-1);
 			points.remove(i);
 		}
-		names.keySet().removeIf(key->!onRoute(BlockPos.fromLong(key)));
+		names.keySet().removeIf(key->{
+			var pos=BlockPos.fromLong(key);
+			if (!onRoute(pos)) return true;
+			return Integer.bitCount(arms(old,pos))>=3 && Integer.bitCount(arms(points,pos))<3 &&
+				points.stream().noneMatch(p->p.pos().equals(pos) && !p.junction().isEmpty());
+		});
 		select(Math.min(first,points.size()-1),false);
 	}
 
@@ -473,6 +538,13 @@ final class RouteDraft {
 			if (overlap(from,to,a.pos(),turn,x) || overlap(from,to,turn,b.pos(),x))
 				throw new IllegalArgumentException("此方向已有线路，请换方向或切换折线顺序");
 		}
+	}
+
+	static void checkEdited(List<Point> before,List<Point> after,Map<Long,String> names) {
+		var work=new RouteDraft();
+		work.points.addAll(after);
+		work.names.putAll(names);
+		work.checkGeometry(before);
 	}
 
 	/** Check only edited legs so unrelated pre-existing issues don't block a repair. */

@@ -16,8 +16,11 @@ final class ProjectPanel {
 	private final Editor screen;
 	private record Difference(BlockPos pos,String detail) {}
 	private final List<Difference> configurations=new ArrayList<>();
+	private final RetrofitPanel retrofit;
 
-	ProjectPanel(Editor screen) { this.screen=screen; }
+	ProjectPanel(Editor screen) { this.screen=screen; retrofit=new RetrofitPanel(screen); }
+
+	void salvage(Summary project,View result,Request sent) { retrofit.received(project,result,sent); }
 
 	void configurationChanges(View source) {
 		configurations.clear();
@@ -91,6 +94,8 @@ final class ProjectPanel {
 			screen.row(op?"核准自建工程":"提交审批",true,() -> screen.confirm(screen.target()+" · 确认提交？",() -> screen.send(SUBMIT)));
 		}
 		if (project==null) return;
+		if (project.mine() && (project.stage()==Stage.OPEN || project.stage()==Stage.RETIRED))
+			retrofit.draw(project,edit,dirty);
 		if (view!=null && view.before()!=null) {
 			if (view.beforeCells()==null || view.beforeCells().isEmpty()) screen.label("点选后读取旧版及设备变动",MUTED);
 			screen.pair("上一版",()->screen.compare(Compare.BEFORE),"逐格差异",()->screen.compare(Compare.CHANGES));

@@ -30,7 +30,8 @@ final class GhostRenderer {
 		for(int i=0;i<39;i++) distanceBands.add(new ArrayList<>());
 	}
 
-	void draw(WorldRenderContext context,View view,List<List<Cell>> groups,boolean clearance,Clip clip,java.util.Set<BlockPos> done,boolean repair) {
+	void draw(WorldRenderContext context,View view,List<List<Cell>> groups,boolean clearance,Clip clip,java.util.Set<BlockPos> done,
+			boolean repair,boolean removal) {
 		var world=context.world();
 		var eye=context.camera().getPos();
 		for(var band:distanceBands) band.clear();
@@ -55,6 +56,14 @@ final class GhostRenderer {
 			var p=cell.pos();
 			var target=cell.state();
 			var actual=world.getBlockState(p);
+			if (removal) {
+				if (actual==target && !actual.isAir()) {
+					frames.add(new Box(p).offset(-eye.x,-eye.y,-eye.z).expand(.008));
+					colors.add(ToolScreen.RED);
+					if (--remaining==0) break render;
+				}
+				continue;
+			}
 			if(!repair && (done.contains(p) || view.keep().contains(p.asLong())) && actual!=target && !view.blocked().contains(p.asLong())) {
 				if(zongheng.modid.server.Construction.stable(view.plan(),cell,actual)) continue;
 				frames.add(new Box(p).offset(-eye.x,-eye.y,-eye.z).expand(.008));

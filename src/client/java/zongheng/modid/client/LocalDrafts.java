@@ -20,22 +20,39 @@ final class LocalDrafts {
 	private final Path folder;
 	private final Consumer<String> warn;
 	private UUID active;
+	private final List<Copy> history=new ArrayList<>();
+	private long lastSnapshot;
 
 	LocalDrafts(MinecraftClient client,String dimension,Consumer<String> warn) {
-		this.warn=warn;
+		this(folder(client,dimension),warn);
+	}
+
+	private static Path folder(MinecraftClient client,String dimension) {
 		var server=client.getServer();
 		var entry=client.getCurrentServerEntry();
 		String location=server!=null ? "save/"+server.getSavePath(WorldSavePath.ROOT).toAbsolutePath().normalize()
 			: entry!=null ? "server/"+entry.address : null;
-		if (location==null) {
-			folder=null;
-			warn.accept("未识别服务器，本地恢复已停用");
-			return;
-		}
+		if (location==null) return null;
 		String scope=location+"\n"+client.player.getUuid()+"\n"+dimension;
 		UUID key=UUID.nameUUIDFromBytes(scope.getBytes(StandardCharsets.UTF_8));
-		folder=client.runDirectory.toPath().resolve("zongheng/drafts").resolve(key.toString());
+		return client.runDirectory.toPath().resolve("zongheng/drafts").resolve(key.toString());
+	}
+
+	LocalDrafts(Path folder,Consumer<String> warn) {
+		this.folder=folder;
+		this.warn=warn;
+		if (folder==null) { warn.accept("未识别服务器，本地恢复已停用"); return; }
 		if (!Files.isDirectory(folder)) return;
+		Path file=folder.resolve("checkpoints.dat");
+		if (Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)) {
+			try (var in=Files.newInputStream(file)) {
+				for (var item:Wire.read(in,Copy[].class,8*1024*1024)) {
+					item.draft().validateBranches();
+					item.draft().presets();
+					if (item.draft().points().size()<=256 && history.size()<12) history.add(item);
+				}
+			} catch (IOException | RuntimeException error) { failed("无法读取恢复点",error); }
+		}
 		try (var paths=Files.newDirectoryStream(folder,"*.draft")) {
 			for (var path:paths) read(path);
 			if (!copies.isEmpty()) warn.accept("发现 "+copies.size()+" 份本地草稿 · 到工程页恢复");
@@ -66,6 +83,43 @@ final class LocalDrafts {
 		return folder==null?null:folder.resolve("views.dat");
 	}
 
+	Path workspace() { return folder==null?null:folder.resolve("layout.dat"); }
+	List<Copy> history() { return List.copyOf(history); }
+
+	boolean checkpoint(Summary project,Draft draft) {
+		if (folder==null) return false;
+		var id=project==null?"":project.id();
+		int version=project==null?0:project.version();
+		if (!history.isEmpty()) {
+			var last=history.get(0);
+			if (last.project().equals(id) && last.version()==version && last.draft().equals(draft)) return true;
+		}
+		var next=new ArrayList<>(history);
+		long time=System.currentTimeMillis();
+		next.add(0,new Copy(UUID.randomUUID(),id,version,draft,time));
+		if (next.size()>12) next.remove(12);
+		try {
+			writeFile(folder.resolve("checkpoints.dat"),next);
+			history.clear();
+			history.addAll(next);
+			lastSnapshot=time;
+			return true;
+		} catch (IOException | RuntimeException bad) {
+			failed("本地恢复点保存失败",bad);
+			return false;
+		}
+	}
+
+	static void writeFile(Path path,Object data) throws IOException {
+		Files.createDirectories(path.getParent());
+		var tmp=Files.createTempFile(path.getParent(),"pending-",".tmp");
+		try {
+			try (var out=Files.newOutputStream(tmp)) { Wire.write(data,out); }
+			try { Files.move(tmp,path,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING); }
+			catch (AtomicMoveNotSupportedException unsupported) { Files.move(tmp,path,StandardCopyOption.REPLACE_EXISTING); }
+		} finally { Files.deleteIfExists(tmp); }
+	}
+
 	List<Copy> available() {
 		return copies.values().stream().filter(c->!c.slot().equals(active))
 			.sorted(Comparator.comparingLong(Copy::time).reversed()).toList();
@@ -80,19 +134,9 @@ final class LocalDrafts {
 		if (active==null) active=UUID.randomUUID();
 		Copy copy=new Copy(active,project==null?"":project.id(),project==null?0:project.version(),draft,System.currentTimeMillis());
 		try {
-			Files.createDirectories(folder);
-			var tmp=Files.createTempFile(folder,"pending-",".tmp");
-			try {
-				try (var out=Files.newOutputStream(tmp)) { Wire.write(copy,out); }
-				try {
-					Files.move(tmp,path(active),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
-				} catch (AtomicMoveNotSupportedException unsupported) {
-					Files.move(tmp,path(active),StandardCopyOption.REPLACE_EXISTING);
-				}
-				copies.put(active,copy);
-			} finally {
-				Files.deleteIfExists(tmp);
-			}
+			writeFile(path(active),copy);
+			copies.put(active,copy);
+			if (copy.time()-lastSnapshot>=30000) checkpoint(project,draft);
 		} catch (IOException | RuntimeException bad) {
 			failed("本地备份失败，请手动保存",bad);
 		}

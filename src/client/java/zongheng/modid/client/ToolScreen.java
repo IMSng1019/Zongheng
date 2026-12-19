@@ -263,6 +263,9 @@ abstract class ToolScreen extends Screen {
 		row(s, false, action);
 	}
 
+	int rowPosition() { return rowY; }
+	int listStart() { return listTop; }
+
 	void row(String s, boolean active, Runnable action) {
 		button(listX, rowY, sideW - 12, s, active, action);
 		rowY += 20;

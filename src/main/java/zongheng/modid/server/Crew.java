@@ -48,7 +48,11 @@ final class Crew {
 	}
 
 	Team snapshot(Project p,UUID user,boolean op) {
-		if (!p.owner.equals(user) && !p.invites.contains(user) && !(op && p.reviewed())) return null;
+		var design=p.design.snapshot(p,user);
+		if (!p.owner.equals(user) && !p.invites.contains(user) && !(op && p.reviewed())) {
+			if (design==null) return null;
+			return new Team(List.of(),List.of(),Map.of(),List.of(),false,null,Map.of(),"",design,null);
+		}
 		var contribution=p.ledger.contributions();
 		var participants=new LinkedHashSet<>(p.invites);
 		participants.add(p.owner);
@@ -64,7 +68,8 @@ final class Crew {
 		contracts.forEach((n,id)->jobs.add(new Contract(n,id.toString(),completed.contains(n))));
 		var log=new ArrayList<>(events);
 		Collections.reverse(log);
-		return new Team(members,jobs,p.ledger.stock(),log,supervisor(p,user),p.repair,Map.copyOf(cities),JunctionControl.status(p));
+		return new Team(members,jobs,p.ledger.stock(),log,supervisor(p,user),p.repair,Map.copyOf(cities),
+			JunctionControl.status(p),design,p.owner.equals(user)?p.phases:null);
 	}
 
 	String manage(Project p,ServerPlayerEntity actor,String command,Store store) {

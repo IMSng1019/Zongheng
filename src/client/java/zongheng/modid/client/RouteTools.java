@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 import static zongheng.modid.client.ToolScreen.*;
+import static zongheng.modid.client.Inference.Snap.*;
 
 /** Picking, preview and drag projections all use the current world camera, in GUI pixels. */
 final class RouteTools {
@@ -37,6 +38,7 @@ final class RouteTools {
 				result=new Draft(base.title(),base.preset(),base.width(),points,base.choices(),base.names());
 			}
 			RouteDraft.protectJunctions(base.points(),result.points(),locks);
+			RouteDraft.checkEdited(base.points(),result.points(),result.names());
 			return result;
 		}
 	}
@@ -55,6 +57,7 @@ final class RouteTools {
 	private final MapCamera cam;
 	private final RouteCanvas canvas;
 	private final RouteLayers layers;
+	private final Inference inference;
 	private final Clip clip;
 	private Node hover;
 
@@ -63,6 +66,7 @@ final class RouteTools {
 		this.cam=cam;
 		this.canvas=canvas;
 		this.layers=canvas.layers;
+		this.inference=layers.modeling.inference;
 		this.clip=clip;
 	}
 
@@ -78,15 +82,21 @@ final class RouteTools {
 	}
 
 	Node nearest(double x,double y,Integer level) {
+		return nearest(x,y,level,false);
+	}
+
+	private Node nearest(double x,double y,Integer level,boolean pen) {
 		Node best=null;
-		double min=7;
+		double min=pen?inference.radius:7;
 		for (int i=0;i<edit.points.size();i++) {
 			for (int k=0;k<2;k++) {
 				if (!layers.handle(i) || k==1 && !layers.leg(i)) continue;
+				boolean end=k==0 && (i==0 || edit.points.get(i).branchStart() || edit.end(i));
+				if (pen && !inference.enabled.contains(end?END:BEND)) continue;
 				var p=k==0?edit.points.get(i).pos():elbow(edit.points,i);
 				if (p==null || !clip.contains(p) || !cam.visible(p) || level!=null && p.getY()!=level) continue;
 				double d=distance(p,x,y);
-				if (d>min || cam.blockScale() && !canvas.hit(x,y,p,0) && d>3) continue;
+				if (d>min || !pen && cam.blockScale() && !canvas.hit(x,y,p,0) && d>3) continue;
 				if (best!=null && d==min && cam.depth(p)<=cam.depth(best.pos)) continue;
 				best=new Node(i,p,k==1);
 				min=d;
@@ -147,23 +157,36 @@ final class RouteTools {
 		if (from!=null) layer=from.getY();
 		BlockPos raw=cam.ground(x,y,layer);
 		if (snap) {
-			Node node=nearest(x,y,from==null?null:layer);
-			if (node!=null && !node.pos.equals(from))
-				return target(from,node.pos,node.bend?node.index:-1,xFirst," · 拐点吸附");
-			if (reference!=null) {
+			Node node=nearest(x,y,from==null?null:layer,true);
+			inference.hover(node==null?null:node.pos,System.currentTimeMillis());
+			if (node!=null && !node.pos.equals(from)) {
+				boolean end=!node.bend && (node.index==0 || edit.points.get(node.index).branchStart() || edit.end(node.index));
+				return target(from,node.pos,node.bend?node.index:-1,xFirst," · "+(end?"端点":"拐点")+" "+layers.label(node.index));
+			}
+			if (reference!=null && inference.enabled.contains(REFERENCE)) {
 				var ref=canvas.snapReference(reference.path(),reference.pathBreaks(),x,y);
 				if (ref!=null && (from==null || ref.getY()==layer) && !ref.equals(from))
 					return target(from,ref,-1,xFirst," · 参考线");
 			}
-			Hit hit=pick(view,x,y,layer,true);
+			var match=inference.resolve(cam,from,raw,x,y);
+			if (match!=null) {
+				var path=target(from,match.pos(),match.leg(),xFirst," · "+match.type().label+
+					(match.leg()>=0?" "+layers.label(match.leg()):""));
+				return new Stroke(path.source,path.corner,path.to,path.targetLeg,match.guide(),path.match);
+			}
+			Hit hit=inference.enabled.contains(CENTER)?pick(view,x,y,layer,true):null;
 			if (hit!=null && hit.insertable() && !hit.pos.equals(from))
 				return target(from,hit.pos,hit.leg,xFirst," · 中心线");
-		}
+		} else inference.clearTracking();
 		if (from==null) return new Stroke(null,null,raw,-1,null,"");
 		int dx=raw.getX()-from.getX(),dz=raw.getZ()-from.getZ();
 		Axis a=Math.abs(dx)>=Math.abs(dz)?Axis.X:Axis.Z;
 		var next=from.add(a==Axis.X?dx:0,0,a==Axis.Z?dz:0);
 		var guide=snap?align(edit.points,from,next,a):null;
+		if (snap && guide==null) {
+			var step=inference.equalStep(cam,source,next,a);
+			if (step!=null) return new Stroke(from,null,step,-1,null," · 等距");
+		}
 		if (guide!=null) next=aligned(next,guide,a);
 		return new Stroke(from,null,next,-1,guide,guide!=null?" · "+a+" 对齐":"");
 	}
@@ -189,17 +212,7 @@ final class RouteTools {
 	}
 
 	BlockPos align(List<Point> points,BlockPos origin,BlockPos next,Axis axis) {
-		int limit=(int)Math.min(4,Math.floor(5/Math.max(.001,cam.zoom)));
-		BlockPos best=null;
-		for (int i=0;i<points.size();i++) {
-			if (!layers.handle(i)) continue;
-			var p=points.get(i).pos();
-			if (!clip.contains(p) || axis!=Axis.Y && p.getY()!=origin.getY()) continue;
-			if (component(p,axis)==component(origin,axis)) continue;
-			int d=Math.abs(component(p,axis)-component(next,axis));
-			if (d<=limit) { best=p; limit=d-1; }
-		}
-		return best;
+		return inference.alignment(cam,points,origin,next,axis);
 	}
 
 	static BlockPos vector(Axis axis,int n) {
@@ -350,5 +363,13 @@ final class RouteTools {
 		if (stroke.guide!=null) cam.line(e.g,stroke.guide,to,1,Blueprint.EMPTY);
 		if (cam.blockScale()) cam.cursor(e.g,to,color);
 		e.g.drawBorder(cam.px(to)-5,cam.py(to)-5,11,11,color);
+		if (valid && !stroke.match.isEmpty() && cam.inside(cam.px(to),cam.py(to))) {
+			var label=e.shorten(stroke.match.replaceFirst("^ · ","").strip(),cam.width()-12);
+			int w=e.textWidth(label);
+			int x=Math.max(cam.left()+4,Math.min(cam.left()+cam.width()-w-4,cam.px(to)+10));
+			int y=Math.max(cam.top()+5,cam.py(to)-18);
+			e.g.fill(x-3,y-2,x+w+3,y+11,0xe2101719);
+			e.text(label,x,y,TEAL);
+		}
 	}
 }

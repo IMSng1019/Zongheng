@@ -58,6 +58,13 @@ final class TransformTool {
 	}
 
 	boolean active() { return base!=null; }
+	BlockPos offset() { return delta; }
+	boolean duplicating() { return copy!=null; }
+	void absolute(BlockPos offset) {
+		number="";
+		mouse=offset;
+		update();
+	}
 	boolean invalid() { return !error.isEmpty(); }
 
 	void cancel() {

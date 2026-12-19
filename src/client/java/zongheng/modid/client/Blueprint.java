@@ -64,8 +64,8 @@ final class Blueprint {
 		List<Cell> lastHits;
 	}
 
-	private final Visibility primary=new Visibility(),secondary=new Visibility();
-	private Visibility frame=primary;
+	private final Visibility[] frames={new Visibility(),new Visibility(),new Visibility(),new Visibility()};
+	private Visibility frame=frames[0];
 
 	Cell hover;
 
@@ -246,7 +246,7 @@ final class Blueprint {
 	}
 
 	private void prepare(MapCamera cam,int width,int height,Clip clip,boolean clearance,boolean playback) {
-		frame=cam.left()==0?primary:secondary;
+		frame=frames[cam.slot];
 		var key=cam.view(clip.ceiling(),clearance);
 		if (key.equals(frame.last) && clip.key().equals(frame.lastRange) && frame.playing==playback) return;
 		frame.playing=playback;
@@ -261,13 +261,13 @@ final class Blueprint {
 		boolean cull=cam.blockScale() && !frame.playing;
 		var scratch=new BlockPos.Mutable();
 		for (var section:sections.values()) {
-			if (!clip.intersects(section.origin) || !cam.section(section.origin,cam.left()+width*.5,HEADER+height*.5,width*.5,height*.5)) continue;
+			if (!clip.intersects(section.origin) || !cam.section(section.origin,cam.left()+width*.5,cam.top()+height*.5,width*.5,height*.5)) continue;
 			int before=frame.solids;
 			for (Cell cell:section.cells) {
 				if(!accepted(cell,clip,clearance) || !cam.visibleCell(cell.pos())) continue;
 				int x=cam.px(cell.pos())-cam.left(),y=cam.py(cell.pos());
 				double d=cam.scaleAt(cell.pos())*1.45;
-				if(x>-d && x<width+d && y>HEADER-d && y<HEADER+height+d) {
+				if(x>-d && x<width+d && y>cam.top()-d && y<cam.top()+height+d) {
 					if (cull && hidden(section,cell.pos(),scratch,cam,clip)) continue;
 					frame.visible.add(cell);
 					if (!cell.state().isAir()) frame.solids++;
@@ -285,7 +285,7 @@ final class Blueprint {
 			int[] totals=new int[bins.length], ranks=new int[bins.length];
 			for (var c:frame.visible) {
 				int col=Math.max(0,Math.min(cols-1,1+Math.floorDiv(cam.px(c.pos())-cam.left(),grid)));
-				int row=Math.max(0,Math.min(bins.length/cols-1,1+Math.floorDiv(cam.py(c.pos())-HEADER,grid)));
+				int row=Math.max(0,Math.min(bins.length/cols-1,1+Math.floorDiv(cam.py(c.pos())-cam.top(),grid)));
 				int bin=row*cols+col;
 				var prev=bins[bin];
 				int rank=priority(c);
@@ -337,7 +337,7 @@ final class Blueprint {
 	}
 
 	List<Cell> pick(MapCamera cam,double x,double y,Clip clip,boolean clearance,boolean model,BuildPlayback preview) {
-		var frame=cam.left()==0?primary:secondary;
+		var frame=frames[cam.slot];
 		boolean detailed=model && cam.blockScale() && frame.solids<=MODEL_LIMIT;
 		var query=new Pick(cam.view(clip.ceiling(),clearance),clip.key(),x,y,detailed,
 			preview!=null && preview.active()?preview.cursor():-1);
@@ -412,8 +412,8 @@ final class Blueprint {
 					cam.frame(screen.g,c.pos(),c.pos(),true,RED);
 			}
 		}
-		if (frame.sampled) screen.text("缩略显示 · 放大查看方块",cam.left()+7,HEADER+26,MUTED);
-		else if (model && cam.blockScale() && frame.solids>MODEL_LIMIT) screen.text("逐格状态 · 放大查看模型",cam.left()+7,HEADER+26,MUTED);
+		if (frame.sampled) screen.text("缩略显示 · 放大查看方块",cam.left()+7,cam.top()+26,MUTED);
+		else if (model && cam.blockScale() && frame.solids>MODEL_LIMIT) screen.text("逐格状态 · 放大查看模型",cam.left()+7,cam.top()+26,MUTED);
 		screen.g.getMatrices().pop();
 	}
 
@@ -475,11 +475,13 @@ final class Blueprint {
 	}
 
 	private final GhostRenderer ghosts=new GhostRenderer();
+	long removalUntil;
 
 	void project(WorldRenderContext context,boolean clearance,Clip clip) {
 		if (view==null || context.consumers()==null ||
 			!context.world().getRegistryKey().getValue().toString().equals(view.info().dimension())) return;
-		ghosts.draw(context,view,nearby(context.camera().getPos()),clearance,clip,done,repair);
+		if (removalUntil!=0 && System.nanoTime()>=removalUntil) return;
+		ghosts.draw(context,view,nearby(context.camera().getPos()),clearance,clip,done,repair,removalUntil!=0);
 	}
 
 	List<List<Cell>> nearby(net.minecraft.util.math.Vec3d eye) {

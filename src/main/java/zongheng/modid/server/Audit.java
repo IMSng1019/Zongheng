@@ -38,6 +38,20 @@ final class Audit {
 	private transient final Map<Long, Result> changes = new HashMap<>();
 	private transient int tested;
 	transient boolean requested;
+	transient Set<SharedJunctions.Source> sources=Set.of();
+	transient Map<Long,Project> owners=Map.of();
+	transient Set<Long> held=Set.of();
+
+	// A change of responsibility invalidates partial samples and any open quote.
+	// Confirmed faults stay visible until we have rechecked the physical cell.
+	void restart(Project p) {
+		suspect=Map.of();
+		pending.clear();
+		changes.clear();
+		tested=p.monitor=0;
+		p.repair=null;
+		Atp.request(p);
+	}
 
 	private static int total(Project p) {
 		return p.plan.cells().size() + p.plan.supports().size();
@@ -63,8 +77,13 @@ final class Audit {
 		if (!Site.loaded(world, pos)) return Result.UNKNOWN;
 		var actual = world.getBlockState(pos);
 		if (cell == null) return actual.isSolidBlock(world, pos) ? Result.OK : Result.FOUNDATION;
-		boolean intact = Construction.intact(world, p, cell, actual);
 		long key = pos.asLong();
+		var owner=p.audit.owners.get(key);
+		if (owner!=null) {
+			p=owner;
+			cell=owner.index().get(key);
+		}
+		boolean intact = Construction.intact(world, p, cell, actual);
 		String label = p.filled.get(key);
 		if (label != null && (!intact || !(world.getBlockEntity(pos) instanceof HopperBlockEntity hopper) ||
 				!Construction.working(hopper, label))) return Result.HOPPER;
@@ -131,7 +150,8 @@ final class Audit {
 		String prefix = "运营 v" + p.version + " · ";
 		for (long key : p.faults) {
 			if (issues.size() >= limit) break;
-			issues.add(new Issue(BlockPos.fromLong(key), prefix + reasons.getOrDefault(key, Result.STRUCTURE).label, true));
+			String reason=held.contains(key)?"共用路口，请由接入工程复核维修":reasons.getOrDefault(key, Result.STRUCTURE).label;
+			issues.add(new Issue(BlockPos.fromLong(key), prefix + reason, true));
 		}
 		for (long key : suspect.keySet()) {
 			if (issues.size() >= limit) break;

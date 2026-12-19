@@ -11,15 +11,24 @@ import static zongheng.modid.client.ToolScreen.*;
 
 final class TeamPanel {
 	private final Editor e;
+	private final DesignPanel design;
 	private String tab="",chosen="",projectKey="";
 	private int segment;
-	TeamPanel(Editor e) { this.e=e; }
+	TeamPanel(Editor e) { this.e=e; design=new DesignPanel(e); }
+
+	void design(Summary project,View saved,View view,boolean dirty) {
+		design.draw(project,saved,view,dirty);
+	}
+
+	void overlay(Summary project,View saved,RouteCanvas canvas) {
+		design.overlay(project,saved,canvas);
+	}
 
 	private void toggle(String next) { tab=tab.equals(next)?"":next; }
 
 	void draw(Summary project,View view,boolean op) {
 		var team=view.team();
-		if (team==null) return;
+		if (team==null || team.members().isEmpty()) return;
 		String key=project.id()+"-"+project.version();
 		if (!projectKey.equals(key)) {
 			projectKey=key;

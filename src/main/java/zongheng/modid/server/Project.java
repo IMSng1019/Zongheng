@@ -20,6 +20,10 @@ final class Project {
 	long survey;
 	Audit audit = new Audit();
 	Crew crew=new Crew();
+	DesignOffice design=new DesignOffice();
+	Phases phases;
+	int supersededVersion;
+	private transient Set<Long> footings;
 	Filter filling;
 	boolean recover;
 	transient Repair repair;
@@ -76,7 +80,7 @@ final class Project {
 	}
 
 	boolean canSee(UUID user,boolean op) {
-		return owner.equals(user) || invites.contains(user) || stage==Stage.OPEN ||
+		return owner.equals(user) || invites.contains(user) || design.editor(this,user) || stage==Stage.OPEN ||
 			(op && reviewed());
 	}
 
@@ -127,6 +131,15 @@ final class Project {
 			for (Cell c:plan.cells()) index.put(c.pos().asLong(),c);
 		}
 		return index;
+	}
+
+	boolean reserves(long key) {
+		if (index().containsKey(key)) return true;
+		if (footings==null) {
+			footings=new HashSet<>();
+			for (var pos:plan.supports()) footings.add(pos.asLong());
+		}
+		return footings.contains(key);
 	}
 
 	String file() { return id+"-"+version+".plan"; }

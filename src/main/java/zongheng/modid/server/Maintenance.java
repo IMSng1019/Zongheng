@@ -16,6 +16,7 @@ final class Maintenance {
 	private Maintenance() {}
 
 	private static String manual(Project p,Cell c,BlockPos pos,ServerWorld w) {
+		if (p.audit.held.contains(pos.asLong())) return "共用路口，请由接入工程复核维修";
 		if (!Site.loaded(w,pos)) return "区块未加载，需到场复核";
 		if (c==null) return "请人工修复基础";
 		var state=c.state();

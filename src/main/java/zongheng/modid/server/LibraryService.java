@@ -107,8 +107,11 @@ final class LibraryService {
 		ensure(p.shelved!=archive,"版本状态已变更，请刷新");
 		if (archive) {
 			for (var project:store.data.projects.values()) {
-				ensure(!project.draft.presets().contains(id) && (project.operating==null ||
-					!project.operating.draft.presets().contains(id)),"当前工程仍在引用此版本");
+				ensure(!project.draft.presets().contains(id) && !project.design.uses(id) &&
+					(project.phases==null || !project.phases.full().presets().contains(id)) && (project.operating==null ||
+					!project.operating.draft.presets().contains(id) && !project.operating.design.uses(id) &&
+					(project.operating.phases==null || !project.operating.phases.full().presets().contains(id))),
+					"当前工程或方案分支仍在引用此版本");
 			}
 			cache.remove(id);
 		} else ensure(all.values().stream().filter(v->v.owner.equals(user) && !v.shelved).count()<config.maxPresets,

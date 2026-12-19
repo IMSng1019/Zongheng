@@ -22,7 +22,9 @@ final class MapCamera {
 	private double focal=256;
 	private double yaw = .68, pitch = .6;
 	private double ca=1, sa, cb, sb=1;
-	private int left, cx, cy, w, h;
+	private int left, top=ToolScreen.HEADER, cx, cy, w, h;
+	int slot;
+	int top() { return top; }
 	private BlockPos pivot;
 	private record Transition(double fromYaw,double fromPitch,double yaw,double pitch,long start) {}
 	private Transition transition;
@@ -64,10 +66,10 @@ final class MapCamera {
 
 	// Immutable key for visibility and depth sorting. Panning or changing layer invalidates the cache.
 	record View(double x, double y, double z, double zoom, double sa, double ca, double sb,
-			boolean orbit,boolean perspective,int left,int w,int h,int clip,boolean clearance) {}
+			boolean orbit,boolean perspective,int left,int top,int w,int h,int clip,boolean clearance) {}
 
 	View view(int clip, boolean clearance) {
-		return new View(x,y,z,zoom,sa,ca,sb,orbit,perspective(),left,w,h,clip,clearance);
+		return new View(x,y,z,zoom,sa,ca,sb,orbit,perspective(),left,top,w,h,clip,clearance);
 	}
 
 	View view(int clip) {
@@ -79,11 +81,17 @@ final class MapCamera {
 	}
 
 	void layout(int left,int width,int height) {
+		slot=left==0?0:1;
+		layout(left,ToolScreen.HEADER,width,height);
+	}
+
+	void layout(int left,int top,int width,int height) {
 		this.left=left;
+		this.top=top;
 		w = Math.max(1,width);
 		h = Math.max(1,height);
 		cx = left + w / 2;
-		cy = ToolScreen.HEADER + h / 2;
+		cy = top + h / 2;
 		if (!orbit) transition=null;
 		if (transition!=null) {
 			var t=transition;
@@ -330,8 +338,21 @@ final class MapCamera {
 		return new BlockPos((int)Math.floor(p.x),layer,(int)Math.floor(p.z));
 	}
 
+	// Intersect the pick ray with the fixed block-centre plane for the specified axis.
+	BlockPos onPlane(double mx,double my,int axis,int coordinate) {
+		var origin=ray(mx,my,0);
+		var direction=ray(mx,my,1).subtract(origin);
+		double a=axis==0?origin.x:axis==1?origin.y:origin.z;
+		double b=axis==0?direction.x:axis==1?direction.y:direction.z;
+		if (Math.abs(b)<.005) return null;
+		double d=(coordinate+.5-a)/b;
+		if (!Double.isFinite(d) || d>nearestDepth()) return null;
+		var p=ray(mx,my,d);
+		return new BlockPos((int)Math.floor(p.x),(int)Math.floor(p.y),(int)Math.floor(p.z));
+	}
+
 	boolean inside(double px, double py) {
-		return px >= left && px < left+w && py >= ToolScreen.HEADER && py < ToolScreen.HEADER + h;
+		return px >= left && px < left+w && py >= top && py < top+h;
 	}
 
 	boolean blockScale() {
@@ -385,7 +406,7 @@ final class MapCamera {
 			for (int i=-n;i<=n;i++) {
 				double u=u0+i*(double)step-.5,b=h0+i*(double)step-.5;
 				double px=cx+zoom*(u-across),py=sy(x,b,z);
-				line(g,px,ToolScreen.HEADER,px,ToolScreen.HEADER+h,.75,gridColor(u));
+				line(g,px,top,px,top+h,.75,gridColor(u));
 				line(g,left,py,left+w,py,.75,gridColor(b));
 			}
 			return;

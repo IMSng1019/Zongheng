@@ -55,9 +55,17 @@ public final class Model {
 		public Set<String> presets() {
 			var ids=new java.util.LinkedHashSet<String>();
 			ids.add(preset);
-			int segments=0;
+			int segments=0,decorations=0;
+			long strands=1+points.stream().filter(Point::branchStart).count();
 			for (var entry:choices.entrySet()) {
 				String key=entry.getKey();
+				if (key.startsWith("@label.") || key.startsWith("@color.")) {
+					int strand=Integer.parseInt(key.substring(7));
+					if (strand<0 || strand>=strands || !key.substring(7).equals(Integer.toString(strand)))
+						throw new IllegalArgumentException("无效的线路外观编号");
+					decorations++;
+					continue;
+				}
 				if (!key.startsWith("@segment.")) continue;
 				int index=Integer.parseInt(key.substring(9));
 				if (index<0 || index>=points.size()-1 || points.get(index+1).branchStart() || !key.equals("@segment."+index) || entry.getValue().isBlank())
@@ -65,10 +73,57 @@ public final class Model {
 				ids.add(entry.getValue());
 				segments++;
 			}
-			if (ids.size()>8 || choices.size()-segments>32) throw new IllegalArgumentException("线路最多使用 8 套预设和 32 项选项");
+			if (ids.size()>8 || choices.size()-segments-decorations>32) throw new IllegalArgumentException("线路最多使用 8 套预设和 32 项选项");
 			return ids;
 		}
 	}
+	/** Each milestone is a cumulative control-point count. Only the approved prefix owns land or inventory. */
+	public record Phases(Draft full,List<Integer> ends) {
+		public Phases {
+			ends=List.copyOf(ends);
+			full.validateBranches();
+			full.presets();
+			int prev=1;
+			for (int end:ends) {
+				if (end<=prev || end>full.points().size() || full.points().get(end-1).branchStart())
+					throw new IllegalArgumentException("分期终点须递增，不能在支线起始点截断");
+				prev=end;
+			}
+			if (ends.size()<2 || ends.size()>32 || prev!=full.points().size())
+				throw new IllegalArgumentException("请分为 2 到 32 期，末期须包含全线");
+		}
+
+		public Draft stage(int index) {
+			int end=ends.get(index);
+			if (end==full.points().size()) return full;
+			var points=List.copyOf(full.points().subList(0,end));
+			long branches=points.stream().filter(Point::branchStart).count();
+			var options=new java.util.HashMap<>(full.choices());
+			options.keySet().removeIf(k->k.startsWith("@segment.") && Integer.parseInt(k.substring(9))>=end-1 ||
+				(k.startsWith("@label.") || k.startsWith("@color.")) && Integer.parseInt(k.substring(7))>branches);
+			var names=new java.util.HashMap<>(full.names());
+			names.keySet().removeIf(key->!contains(points,BlockPos.fromLong(key)));
+			return new Draft(full.title(),full.preset(),full.width(),points,Map.copyOf(options),Map.copyOf(names));
+		}
+
+		private static boolean contains(List<Point> points,BlockPos pos) {
+			for (int i=1;i<points.size();i++) {
+				if (points.get(i).branchStart()) continue;
+				var a=points.get(i-1);
+				var p=a.pos();
+				var q=points.get(i).pos();
+				if (pos.getManhattanDistance(p)+pos.getManhattanDistance(q)==p.getManhattanDistance(q)
+					&& (a.xFirst()?pos.getZ()==p.getZ() || pos.getX()==q.getX():pos.getX()==p.getX() || pos.getZ()==q.getZ())) return true;
+			}
+			return false;
+		}
+
+		public int index(Draft draft) {
+			int i=ends.indexOf(draft.points().size());
+			return i>=0 && stage(i).equals(draft)?i:-1;
+		}
+	}
+
 	public record Cell(BlockPos pos, BlockState state, String source, boolean derived, boolean pier) {}
 	public record Issue(BlockPos pos, String reason, boolean blocking) {}
 	public record Filter(BlockPos pos, String label) {}
@@ -115,7 +170,7 @@ public final class Model {
 	public enum Action {
 		LIST, GET, PREVIEW, SAVE, SUBMIT, APPROVE, AMEND, RETURN, REJECT, ACCEPT, INVITE, GIVE, CHECK,
 		START, PAUSE, CANCEL, CLAIM, TAG, VERIFY, RETIRE, UPLOAD, DOWNLOAD, PUBLISH, ALLOW, DENY, HISTORY, ARCHIVES, AUDIT,
-		MAP, AUTO, TEAM, REPAIR, SHELVE, RESTORE_PRESET
+		MAP, AUTO, TEAM, REPAIR, SHELVE, RESTORE_PRESET, DESIGN, SALVAGE
 	}
 	public enum Stage {
 		DRAFT, REVIEW, RETURNED, REJECTED, WAITING, READY, BUILDING, PAUSED, BUILT, LOADED, OPEN, CANCELLED, RETIRED
@@ -152,14 +207,39 @@ public final class Model {
 	public record Member(String id,String name,String role,int given,int used,boolean self) {}
 	public record Contract(int segment,String member,boolean complete) {}
 	public record Repair(String token,List<Cell> cells,Map<String,Integer> cost,List<Issue> manual,int remaining) {}
+	public record Scheme(String id,String name,String author,int version,Draft draft,
+		long materials,int blocked,int unknown,int errors,long savedAt) {}
+	public record Design(Map<String,String> editors,String holder,String lease,boolean mine,long remaining,
+			List<Scheme> schemes) {}
 	public record Team(List<Member> members,List<Contract> contracts,Map<String,Integer> stock,List<String> log,
-			boolean supervisor,Repair repair,Map<Long,String> cities,String traffic) {}
+			boolean supervisor,Repair repair,Map<Long,String> cities,String traffic,Design design,Phases phases) {
+		public Team(List<Member> members,List<Contract> contracts,Map<String,Integer> stock,List<String> log,
+				boolean supervisor,Repair repair,Map<Long,String> cities,String traffic) {
+			this(members,contracts,stock,log,supervisor,repair,cities,traffic,null,null);
+		}
+	}
+
+	public record Removal(Cell old,String hold,boolean absent) {
+		public boolean matching() { return !absent && hold.isEmpty(); }
+	}
+	public record RemovalPage(int sourceVersion,int offset,int total,int batchSize,List<Removal> entries) {}
 
 	// Material keys are item IDs. Positions in sets are BlockPos.asLong().
 	public record View(Summary info, Plan plan, Draft before, Map<String,Integer> previous, Map<String,Integer> need,
 		Map<String,Integer> given, Map<String,Integer> mine, Set<Long> keep, Set<Long> blocked, Set<Long> unknown,
 		Set<Long> underwater, int added, int released, List<Cell> beforeCells, int beforeVersion,
-		Map<Long,List<BlockPos>> beforeStops, List<Filter> beforeFilters, long survey, Team team) {
+		Map<Long,List<BlockPos>> beforeStops, List<Filter> beforeFilters, long survey, Team team,RemovalPage removal) {
+		public View(Summary info,Plan plan,Draft before,Map<String,Integer> previous,Map<String,Integer> need,
+				Map<String,Integer> given,Map<String,Integer> mine,Set<Long> keep,Set<Long> blocked,Set<Long> unknown,
+				Set<Long> underwater,int added,int released,List<Cell> beforeCells,int beforeVersion,
+				Map<Long,List<BlockPos>> beforeStops,List<Filter> beforeFilters,long survey,Team team) {
+			this(info,plan,before,previous,need,given,mine,keep,blocked,unknown,underwater,added,released,beforeCells,
+				beforeVersion,beforeStops,beforeFilters,survey,team,null);
+		}
+		public static View removals(Summary info,RemovalPage removal) {
+			return new View(info,null,null,Map.of(),Map.of(),Map.of(),Map.of(),null,null,null,null,0,0,
+				List.of(),0,Map.of(),List.of(),0,null,removal);
+		}
 		public View(Summary info,Plan plan,Draft before,Map<String,Integer> previous,Map<String,Integer> need,
 				Map<String,Integer> given,Map<String,Integer> mine,Set<Long> keep,Set<Long> blocked,Set<Long> unknown,
 				Set<Long> underwater,int added,int released,List<Cell> beforeCells,int beforeVersion,
