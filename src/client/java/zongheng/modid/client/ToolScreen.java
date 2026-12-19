@@ -33,10 +33,19 @@ abstract class ToolScreen extends Screen {
 	private String message = "";
 	int mapW, mapH, sideW, scroll, mx, my;
 	DrawContext g;
+	final SurfaceMesh terrain=new SurfaceMesh();
+	final BlockMeshes blockMeshes=new BlockMeshes();
 	String hint;
 
 	ToolScreen(String title) {
 		super(Text.literal(title));
+	}
+
+	@Override
+	public void removed() {
+		terrain.close();
+		blockMeshes.close();
+		super.removed();
 	}
 
 	@Override

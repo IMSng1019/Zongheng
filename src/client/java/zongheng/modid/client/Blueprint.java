@@ -7,6 +7,8 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.render.LightmapTextureManager;
 import net.minecraft.client.render.OverlayTexture;
+import net.minecraft.client.render.RenderLayers;
+import net.minecraft.client.render.RenderLayer;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.ChunkPos;
 import net.minecraft.util.math.Box;
@@ -23,12 +25,24 @@ import static zongheng.modid.client.ToolScreen.*;
 
 final class Blueprint {
 	static final int UNKNOWN = 0xff9babb6, EMPTY = 0xff7dc4fc, KEEP = 0xff96e982, AUTO = 0xffd18afd;
-	private static final int MODEL_LIMIT = 4096;
+	static final int MODEL_LIMIT = 4096;
 	private final List<Cell> cells;
 	private final Map<Long,List<Cell>> chunks = new HashMap<>();
 	private final View view;
 	private boolean repair;
-	private final Map<BlockPos,List<Cell>> sections=new LinkedHashMap<>();
+	static final class Section {
+		final BlockPos origin;
+		final List<Cell> cells=new ArrayList<>();
+		private final BitSet opaque=new BitSet();
+
+		Section(BlockPos origin) { this.origin=origin; }
+
+		private static int index(BlockPos p) {
+			return (p.getY()&15)<<8 | (p.getZ()&15)<<4 | (p.getX()&15);
+		}
+	}
+	private final Map<BlockPos,Section> sections=new LinkedHashMap<>();
+	private final List<Section> activeSections=new ArrayList<>();
 	private List<BlockPos> bounds=List.of();
 	private final Set<BlockPos> anchors=new HashSet<>();
 	private final Map<BlockPos,Integer> counts=new HashMap<>();
@@ -38,16 +52,12 @@ final class Blueprint {
 	private Map<BlockPos,Integer> differences=Map.of();
 	private Map<BlockPos,Cell> replaced=Map.of();
 	private final List<Cell> visible = new ArrayList<>();
-	private boolean sampled, playing;
+	private boolean sampled, playing, sorted;
 	private int solids;
 	private MapCamera.View last;
 	private record Pick(MapCamera.View camera,Clip.Range range,double x,double y,boolean model,int cursor) {}
 	private Pick lastPick;
 	private List<Cell> lastHits;
-	private record Surface(BlockPos pos,int tint) {}
-	private static final Map<Long,Surface> surfaceCache=new HashMap<>();
-	private static java.lang.ref.WeakReference<net.minecraft.client.world.ClientWorld> surfaceWorld=new java.lang.ref.WeakReference<>(null);
-	private static long surfaceEpoch;
 	Cell hover;
 
 	int size() {
@@ -78,8 +88,11 @@ final class Blueprint {
 			var p=c.pos();
 			x=Math.min(x,p.getX()); y=Math.min(y,p.getY()); z=Math.min(z,p.getZ());
 			u=Math.max(u,p.getX()); v=Math.max(v,p.getY()); w=Math.max(w,p.getZ());
-			var section=new BlockPos(p.getX()&~15,p.getY()&~15,p.getZ()&~15);
-			sections.computeIfAbsent(section,k->new ArrayList<>()).add(c);
+			var origin=new BlockPos(p.getX()&~15,p.getY()&~15,p.getZ()&~15);
+			var section=sections.computeIfAbsent(origin,Section::new);
+			section.cells.add(c);
+			if (c.state().isOpaqueFullCube(EmptyBlockView.INSTANCE,p)
+					&& (view==null || !view.unknown().contains(p.asLong()))) section.opaque.set(Section.index(p));
 		}
 		bounds=List.of(new BlockPos(x,y,z),new BlockPos(u,v,w));
 	}
@@ -192,38 +205,58 @@ final class Blueprint {
 			view!=null && view.blocked().contains(c.pos().asLong()));
 	}
 
+	private boolean covered(Section section,BlockPos.Mutable p,Clip clip) {
+		if (!clip.contains(p)) return false;
+		int index=Section.index(p);
+		p.set(p.getX()&~15,p.getY()&~15,p.getZ()&~15);
+		if (!section.origin.equals(p)) section=sections.get(p);
+		return section!=null && section.opaque.get(index);
+	}
+
+	// An orthographic camera sees at most three faces of a cube. Keep the original index for Alt picking.
+	private boolean hidden(Section section,BlockPos p,BlockPos.Mutable scratch,MapCamera cam,Clip clip) {
+		if (!section.opaque.get(Section.index(p)) || !covered(section,scratch.set(p).move(0,1,0),clip)) return false;
+		if (view!=null && view.blocked().contains(p.asLong())) return false;
+		return !cam.orbit || covered(section,scratch.set(p).move(cam.facingX(),0,0),clip)
+			&& covered(section,scratch.set(p).move(0,0,cam.facingZ()),clip);
+	}
+
 	List<Cell> collect(MapCamera cam,int width,int height,Clip clip,boolean clearance,boolean playback) {
+		prepare(cam,width,height,clip,clearance,playback);
+		return ordered(cam);
+	}
+
+	private void prepare(MapCamera cam,int width,int height,Clip clip,boolean clearance,boolean playback) {
 		var key=cam.view(clip.ceiling(),clearance);
-		if (key.equals(last) && clip.key().equals(lastRange) && playing==playback) return visible;
+		if (key.equals(last) && clip.key().equals(lastRange) && playing==playback) return;
 		playing=playback;
 		lastPick=null;
 		last=key;
 		lastRange=clip.key();
 		solids=0;
 		visible.clear();
+		activeSections.clear();
 		counts.clear();
 		double d=cam.zoom*1.45;
-		for (var section:sections.entrySet()) {
-			if (!clip.intersects(section.getKey()) || !cam.section(section.getKey(),width*.5,HEADER+height*.5,width*.5,height*.5)) continue;
-			for (Cell cell:section.getValue()) {
+		// Future placements must not hide blocks in earlier frames of the construction preview.
+		boolean cull=cam.blockScale() && !playing;
+		var scratch=new BlockPos.Mutable();
+		for (var section:sections.values()) {
+			if (!clip.intersects(section.origin) || !cam.section(section.origin,width*.5,HEADER+height*.5,width*.5,height*.5)) continue;
+			int before=solids;
+			for (Cell cell:section.cells) {
 				if(!accepted(cell,clip,clearance)) continue;
 				int x=cam.px(cell.pos()),y=cam.py(cell.pos());
 				if(x>-d && x<width+d && y>HEADER-d && y<HEADER+height+d) {
+					if (cull && hidden(section,cell.pos(),scratch,cam,clip)) continue;
 					visible.add(cell);
 					if (!cell.state().isAir()) solids++;
 				}
 			}
-		}
-		// Cull only occluded full cubes. Keep the complete section index for Alt picking.
-		// A future placement must never cover an earlier frame of the construction preview.
-		if (cam.blockScale() && solids>MODEL_LIMIT && !playing) {
-			Set<BlockPos> opaque=new HashSet<>();
-			for (var c:visible) if (c.state().isOpaqueFullCube(EmptyBlockView.INSTANCE,c.pos())) opaque.add(c.pos());
-			int before=visible.size();
-			visible.removeIf(c->opaque.contains(c.pos()) && cam.hidden(c.pos(),opaque));
-			solids-=before-visible.size();
+			if (solids>before) activeSections.add(section);
 		}
 		sampled=!cam.blockScale() && visible.size()>6800;
+		sorted=sampled;
 		if (sampled) {
 			int grid=Math.max(2,(int)Math.ceil(Math.sqrt((long)width*height/5800.0)));
 			// A dense screen-space grid avoids boxed maps and per-cell allocation at world scale.
@@ -250,13 +283,36 @@ final class Blueprint {
 				counts.put(winner.pos(),totals[i]);
 			}
 			visible.sort(Comparator.comparingInt(this::priority));
-		} else visible.sort(Comparator.comparingDouble(c->cam.depth(c.pos())));
+		}
+	}
+
+	private List<Cell> ordered(MapCamera cam) {
+		if (!sorted) {
+			visible.sort(Comparator.comparingDouble(c->cam.depth(c.pos())));
+			sorted=true;
+		}
 		return visible;
 	}
 
 	private boolean useModel(Cell c,boolean detailed) {
 		return detailed && c.state().getRenderType()!=BlockRenderType.INVISIBLE &&
 			(view==null || !view.unknown().contains(c.pos().asLong()));
+	}
+
+	List<Section> activeSections() { return activeSections; }
+
+	List<Cell> staticModels(Section section,MapCamera cam,Clip clip) {
+		var models=new ArrayList<Cell>();
+		var scratch=new BlockPos.Mutable();
+		for (Cell c:section.cells) {
+			var state=c.state();
+			if (state.getRenderType()!=BlockRenderType.MODEL || state.hasBlockEntity()
+					|| !clip.contains(c.pos()) || !useModel(c,true) || hidden(section,c.pos(),scratch,cam,clip)) continue;
+			// Translucent layers still need the current depth order.
+			var layer=RenderLayers.getBlockLayer(state);
+			if (layer==RenderLayer.getSolid() || layer==RenderLayer.getCutout() || layer==RenderLayer.getCutoutMipped()) models.add(c);
+		}
+		return models;
 	}
 
 	List<Cell> pick(MapCamera cam,double x,double y,Clip clip,boolean clearance,boolean model,BuildPlayback preview) {
@@ -268,13 +324,13 @@ final class Blueprint {
 		List<Hit> hits=new ArrayList<>();
 		var column=cam.orbit?null:cam.ground(x,y,0);
 		// Trace the camera ray through actual outline shapes without consulting world terrain.
-		for(var section:sections.entrySet()) {
-			var origin=section.getKey();
+		for(var section:sections.values()) {
+			var origin=section.origin;
 			if (!clip.intersects(origin) || !cam.section(origin,x,y,0,0)) continue;
 			double depth=cam.depth(origin);
 			var start=cam.ray(x,y,depth+36);
 			var end=cam.ray(x,y,depth-36);
-			for(Cell c:section.getValue()) {
+			for(Cell c:section.cells) {
 				if (!accepted(c,clip,clearance) || preview!=null && !preview.includes(c)) continue;
 				var p=c.pos();
 				if (column!=null && (column.getX()!=p.getX() || column.getZ()!=p.getZ())) continue;
@@ -302,9 +358,9 @@ final class Blueprint {
 
 	@SuppressWarnings("deprecation")
 	void render(ToolScreen screen,MapCamera cam,boolean model,Clip clip,boolean clearance,boolean stale,BuildPlayback preview) {
-		collect(cam,screen.mapW,screen.mapH,clip,clearance,preview!=null && preview.active());
+		prepare(cam,screen.mapW,screen.mapH,clip,clearance,preview!=null && preview.active());
 		hover=null;
-		screen.g.draw(()->drawVisible(screen,cam,model,stale,preview));
+		screen.g.draw(()->drawVisible(screen,cam,model,clip,stale,preview));
 		if (stale) return;
 		if (cam.blockScale() && cam.inside(screen.mx,screen.my) && !screen.modal()) {
 			var hits=pick(cam,screen.mx,screen.my,clip,clearance,model,preview);
@@ -332,27 +388,37 @@ final class Blueprint {
 		screen.g.getMatrices().pop();
 	}
 
-	private void drawVisible(ToolScreen screen, MapCamera cam, boolean model,boolean stale,BuildPlayback preview) {
+	int voxelColor(Cell cell,boolean stale) {
+		int color=stale?0x85495155:color(cell);
+		return cell.state().isAir() && color!=RED ? (color&0xffffff)|0x57000000 : color;
+	}
+
+	private void drawVisible(ToolScreen screen,MapCamera cam,boolean model,Clip clip,boolean stale,BuildPlayback preview) {
 		DrawContext g = screen.g;
 		double r = Math.max(2, cam.zoom * .61);
 		boolean detailed = !stale && model && cam.blockScale() && solids<=MODEL_LIMIT;
+		// Cap the retained status buffer at 6 MiB (12 position/color vertices per cell).
+		if (!detailed && !playing && cam.blockScale() && visible.size()<=32768) {
+			screen.blockMeshes.status(g,this,cam,last,ordered(cam),stale);
+			return;
+		}
 		var manager = MinecraftClient.getInstance().getBlockRenderManager();
-		for (Cell cell : visible) {
+		var immediate=detailed && !playing ? screen.blockMeshes.render(g,this,cam,last,clip,visible) : ordered(cam);
+		for (Cell cell : immediate) {
 			if (preview!=null && !preview.includes(cell)) continue;
 			BlockPos p = cell.pos();
-			int color = stale ? 0x85495155 : color(cell);
-			boolean air = cell.state().isAir();
 			if (!cam.blockScale() && Math.abs(cam.px(p)-screen.mx)<r && Math.abs(cam.py(p)-screen.my)<r) hover=cell;
 			if (sampled && priority(cell)>=8 && !stale) {
-				g.fill(cam.px(p)-2,cam.py(p)-2,cam.px(p)+3,cam.py(p)+3,color);
+				g.fill(cam.px(p)-2,cam.py(p)-2,cam.px(p)+3,cam.py(p)+3,color(cell));
 			} else if (useModel(cell,detailed)) {
 				g.getMatrices().push();
-				cam.modelTransform(g, p);
+				// Match section lighting. The GUI depth compression must not stretch normals.
+				cam.transform(g.getMatrices().peek().getPositionMatrix(),p,false);
 				manager.renderBlockAsEntity(cell.state(), g.getMatrices(), g.getVertexConsumers(),
 					LightmapTextureManager.MAX_LIGHT_COORDINATE, OverlayTexture.DEFAULT_UV);
 				g.getMatrices().pop();
 			} else {
-				cam.voxel(g, p, air && color != RED ? (color & 0xffffff) | 0x57000000 : color);
+				cam.voxel(g,p,voxelColor(cell,stale));
 			}
 		}
 	}
@@ -362,51 +428,6 @@ final class Blueprint {
 		if (world==null || !world.getChunkManager().isChunkLoaded(p.getX()>>4,p.getZ()>>4)) return null;
 		int top=world.getTopY(Heightmap.Type.WORLD_SURFACE,p.getX(),p.getZ())-1;
 		return top<world.getBottomY()?null:top;
-	}
-
-	/** Only visible surface, no world generation or scanning for underground blocks. */
-	@SuppressWarnings("deprecation")
-	static void surface(ToolScreen screen, MapCamera cam,Clip clip) {
-		screen.g.draw(() -> drawSurface(screen,cam,clip));
-	}
-
-	private static void drawSurface(ToolScreen screen, MapCamera cam,Clip clip) {
-		var world = MinecraftClient.getInstance().world;
-		if (world == null) return;
-		if (surfaceWorld.get()!=world || surfaceEpoch!=world.getTime()/10 || surfaceCache.size()>160000) {
-			surfaceCache.clear();
-			surfaceWorld=new java.lang.ref.WeakReference<>(world);
-			surfaceEpoch=world.getTime()/10;
-		}
-		int stride=cam.surfaceStride();
-		int rx=cam.surfaceRadius(true,stride), rz=cam.surfaceRadius(false,stride);
-		int cx = (int) (Math.floor(cam.x / stride) * stride);
-		int cz = (int) (Math.floor(cam.z / stride) * stride);
-		double margin=cam.zoom*stride*1.5;
-		for (int j = -rz; j <= rz; j++) for (int i = -rx; i <= rx; i++) {
-			int x = cx + i * stride, z = cz + j * stride;
-			double u=cam.sx(x,z);
-			if (u < -margin || u > screen.mapW+margin) continue;
-			if (!world.getChunkManager().isChunkLoaded(x >> 4, z >> 4)) continue;
-			long key=ChunkPos.toLong(x,z);
-			Surface cached=surfaceCache.get(key);
-			if(cached==null) {
-				int top=world.getTopY(Heightmap.Type.WORLD_SURFACE,x,z)-1;
-				if(top<world.getBottomY()) continue;
-				var pos=new BlockPos(x,top,z);
-				cached=new Surface(pos,world.getBlockState(pos).getMapColor(world,pos).color);
-				surfaceCache.put(key,cached);
-			}
-			boolean cut=clip.cutaway() && cached.pos().getY()>clip.ceiling();
-			var pos=cut?cached.pos().withY(clip.ceiling()):cached.pos();
-			double v=cam.sy(x,pos.getY(),z);
-			if (v<HEADER-margin || v>HEADER+screen.mapH+margin) continue;
-			if (cut) {
-				// Only indicate overburden from surface height. Never sample hidden blocks.
-				int depth=Math.min(40,cached.pos().getY()-clip.ceiling());
-				cam.surfaceTile(screen.g,pos,stride,((14+depth)<<24)|0x849cc2);
-			} else cam.surfaceTile(screen.g,pos,stride,0x39000000|cached.tint());
-		}
 	}
 
 	private final GhostRenderer ghosts=new GhostRenderer();

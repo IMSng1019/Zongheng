@@ -9,7 +9,6 @@ import net.minecraft.util.math.Vec3d;
 import org.joml.Matrix4f;
 
 import java.util.Collection;
-import java.util.Set;
 
 final class MapCamera {
 	double x, y, z, zoom = 3;
@@ -134,11 +133,8 @@ final class MapCamera {
 		return zoom >= 5;
 	}
 
-	boolean hidden(BlockPos p, Set<BlockPos> opaque) {
-		if (!opaque.contains(p.up())) return false;
-		if (!orbit) return true;
-		return opaque.contains(sa > 0 ? p.east() : p.west()) && opaque.contains(ca > 0 ? p.south() : p.north());
-	}
+	int facingX() { return sa>0 ? 1 : -1; }
+	int facingZ() { return ca>0 ? 1 : -1; }
 
 	int surfaceStride() {
 		if (blockScale()) return 1;
@@ -182,20 +178,13 @@ final class MapCamera {
 		return orbit && zoom*sb < 5 ? 0x1383a6aa : 0x2083a6aa;
 	}
 
-	// One affine transform for native block models. Compress the depth into the GUI's clip range.
-	void modelTransform(DrawContext g, BlockPos pos) {
-		var matrix = g.getMatrices();
-		matrix.translate(sx(pos.getX(), pos.getZ()), sy(pos.getX(), pos.getY(), pos.getZ()),
-			140 + depth(pos) * .08);
-		matrix.scale((float) zoom, (float) -zoom, .08f);
-		matrix.multiply(net.minecraft.util.math.RotationAxis.POSITIVE_X.rotation((float) (orbit ? pitch : Math.PI / 2)));
-		matrix.multiply(net.minecraft.util.math.RotationAxis.POSITIVE_Y.rotation((float) (orbit ? -yaw : 0)));
-		matrix.translate(-.5, -.5, -.5);
-	}
-
-	void surfaceTile(DrawContext g, BlockPos p, int stride, int color) {
-		double offset = (stride - 1) * .5;
-		tile(g, p.getX()+offset, p.getY()+.5, p.getZ()+offset, stride, color);
+	// Local mesh coordinates keep the fractional part even at the world border.
+	Matrix4f transform(Matrix4f matrix,BlockPos origin,boolean flat) {
+		return matrix.translate((float)sx(origin.getX(),origin.getZ()),(float)sy(origin.getX(),origin.getY(),origin.getZ()),
+				flat?0:(float)(140+depth(origin)*.08))
+			.scale((float)zoom,(float)-zoom,flat?0:.08f)
+			.rotateX((float)(orbit?pitch:Math.PI/2)).rotateY((float)(orbit?-yaw:0))
+			.translate(-.5f,-.5f,-.5f);
 	}
 
 	void tile(DrawContext g, double x, double y, double z, double size, int color) {
@@ -228,25 +217,30 @@ final class MapCamera {
 	}
 
 	void voxel(DrawContext g, BlockPos p, int color) {
+		if (!blockScale() && (zoom<3 || !orbit)) {
+			double u=sx(p.getX(),p.getZ()),v=sy(p.getX(),p.getY(),p.getZ());
+			double d=Math.max(.6,zoom*.5);
+			g.fill((int)Math.round(u-d),(int)Math.round(v-d),(int)Math.round(u+d),(int)Math.round(v+d),color);
+			return;
+		}
+		voxel(g.getVertexConsumers().getBuffer(RenderLayer.getGui()),g.getMatrices().peek().getPositionMatrix(),p,color);
+	}
+
+	void voxel(VertexConsumer out,Matrix4f matrix,BlockPos p,int color) {
 		double u = sx(p.getX(), p.getZ()), v = sy(p.getX(), p.getY(), p.getZ());
 		// A narrow seam keeps adjacent cells legible even when they have identical status.
 		double half = blockScale() ? zoom * .5 - (orbit ? .32 : .5) : zoom * .48;
-		if (!orbit && blockScale()) {
-			quad(g, u+half, v+half, u+half, v-half, u-half, v-half, u-half, v+half, color);
-			return;
-		}
-		if (zoom < 3 || !orbit) {
-			double d = Math.max(.6, zoom * .5);
-			g.fill((int) Math.round(u - d), (int) Math.round(v - d), (int) Math.round(u + d), (int) Math.round(v + d), color);
+		if (!orbit) {
+			quad(out,matrix, u+half, v+half, u+half, v-half, u-half, v-half, u-half, v+half, color);
 			return;
 		}
 		double a = half * ca, b = half * sa, c = half * cb;
 		double dx = a - b, dy = sb * (a + b), ex = a + b, ey = sb * (b - a);
-		if (ca > 0) face(g, u + dx, v + dy, u - ex, v - ey, c, shade(color, .72));
-		else face(g, u - dx, v - dy, u + ex, v + ey, c, shade(color, .72));
-		if (sa > 0) face(g, u + ex, v + ey, u + dx, v + dy, c, shade(color, .5));
-		else face(g, u - ex, v - ey, u - dx, v - dy, c, shade(color, .5));
-		quad(g, u + dx, v + dy - c, u + ex, v + ey - c, u - dx, v - dy - c, u - ex, v - ey - c, color);
+		if (ca > 0) face(out,matrix, u + dx, v + dy, u - ex, v - ey, c, shade(color, .72));
+		else face(out,matrix, u - dx, v - dy, u + ex, v + ey, c, shade(color, .72));
+		if (sa > 0) face(out,matrix, u + ex, v + ey, u + dx, v + dy, c, shade(color, .5));
+		else face(out,matrix, u - ex, v - ey, u - dx, v - dy, c, shade(color, .5));
+		quad(out,matrix, u + dx, v + dy - c, u + ex, v + ey - c, u - dx, v - dy - c, u - ex, v - ey - c, color);
 	}
 
 	private int shade(int color, double ratio) {
@@ -254,8 +248,8 @@ final class MapCamera {
 			| (int) ((color >> 8 & 255) * ratio) << 8 | (int) ((color & 255) * ratio);
 	}
 
-	private void face(DrawContext g, double ax, double ay, double bx, double by, double c, int color) {
-		quad(g, ax, ay - c, bx, by - c, bx, by + c, ax, ay + c, color);
+	private void face(VertexConsumer out,Matrix4f matrix,double ax,double ay,double bx,double by,double c,int color) {
+		quad(out,matrix, ax, ay - c, bx, by - c, bx, by + c, ax, ay + c, color);
 	}
 
 	void line(DrawContext g, BlockPos a, BlockPos b, double width, int color) {
@@ -270,8 +264,10 @@ final class MapCamera {
 	}
 
 	private void quad(DrawContext g, double ax, double ay, double bx, double by, double cx, double cy, double dx, double dy, int color) {
-		Matrix4f m = g.getMatrices().peek().getPositionMatrix();
-		VertexConsumer v = g.getVertexConsumers().getBuffer(RenderLayer.getGui());
+		quad(g.getVertexConsumers().getBuffer(RenderLayer.getGui()),g.getMatrices().peek().getPositionMatrix(),ax,ay,bx,by,cx,cy,dx,dy,color);
+	}
+
+	private void quad(VertexConsumer v,Matrix4f m,double ax,double ay,double bx,double by,double cx,double cy,double dx,double dy,int color) {
 		v.vertex(m, (float) ax, (float) ay, 0).color(color).next();
 		v.vertex(m, (float) bx, (float) by, 0).color(color).next();
 		v.vertex(m, (float) cx, (float) cy, 0).color(color).next();

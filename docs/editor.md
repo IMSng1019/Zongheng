@@ -58,6 +58,8 @@
 
 近景默认显示[原版方块模型](screenshots/zongheng-blocks-3d.png)，按方块轮廓选取。点「模型」切换到「状态」，按整格核对轨道、路基和净空。模板工坊也沿用这两种选法。
 
+规划图和工坊会按 16 × 16 × 16 格的区段缓存普通模型。平移、旋转或调整剖面时，仍可复用方块列表没有变化的区段。半透明方块、箱子等特殊模型以及施工预演仍逐帧绘制。地表只读取已加载区块的表面，区块进出时更新，其他地表变化每 10 个游戏刻刷新一次。关闭界面会释放显存缓存，无需安装钠。
+
 可见非空气方块超过 4096 格时，近景用逐格状态色显示，继续放大或用剖面缩小范围即可查看模型。远景聚合时优先保留冲突和待勘察位置。「全线」会清除剖面并覆盖完整模型，包含站区和桥基。
 
 ![逐格状态下的双线转角](screenshots/zongheng-cells-3d.png)
@@ -110,3 +112,26 @@
 使用 JDK 25，设置 PowerShell 环境变量 `$env:ZONGHENG_CLIENT_CHECK='true'`，执行 `.\gradlew.bat runClient` 或 `.\gradlew.bat runClient -PwithAtp`。测试每次新建专用世界，在 `run/screenshots/` 下写入规划、模型、第一人称、拖动、纵断面、版本差异和工坊试拼截图并退出。若首次启动出现辅助功能设置，完成设置后进入主菜单即可开始。测试结束后执行 `Remove-Item Env:ZONGHENG_CLIENT_CHECK` 恢复正常开发启动。
 
 核对本轮 `run/logs/latest.log` 的「纵横客户端测试」记录。自动化验收同时要求 Gradle 成功、日志含 `ZONGHENG_CLIENT_CHECK_PASS` 且没有 `ZONGHENG_CLIENT_CHECK_FAIL`。失败记录中的 `step` 对应 `ClientCheck` 的测试步骤。
+
+### 逐格渲染基准
+
+在独立超平坦世界中，以 56 × 56 格石质路基和 784 格铁轨组成 3920 格方案。视口为 285 × 198 个界面像素，3D 模式每格 5 像素。每种操作预热 40 帧后记录 120 帧。以下为 2026-12-19 本机独立版实测，未加载钠或光影。单位为毫秒，表中分别列出中位数和第 95 百分位数。
+
+| 操作 | 蓝图优化前 | 蓝图优化后 | 地表优化前 | 地表优化后 |
+| --- | ---: | ---: | ---: | ---: |
+| 模型静止 | 3.037 / 5.599 | 0.144 / 0.254 | 1.319 / 2.565 | 0.016 / 0.033 |
+| 模型平移 | 3.212 / 4.917 | 0.288 / 0.627 | 1.373 / 2.686 | 0.016 / 0.050 |
+| 模型旋转 | 3.190 / 4.559 | 0.293 / 0.579 | 1.432 / 3.471 | 0.012 / 0.079 |
+| 状态色静止 | 1.182 / 1.877 | 0.055 / 0.119 | 1.089 / 2.040 | 0.010 / 0.021 |
+
+测量范围为渲染线程准备并提交蓝图或地表绘制的耗时，不含其他界面、游戏世界和等待 GPU 完成的时间。结果不能直接换算成整机帧率。复测时保持窗口尺寸和界面缩放一致，在新的 PowerShell 窗口运行以下命令。
+
+```powershell
+$env:ZONGHENG_CLIENT_CHECK = 'true'
+$env:ZONGHENG_RENDER_BENCH = 'true'
+.\gradlew.bat -Pstandalone runClient
+Select-String -Path run/logs/latest.log -Pattern 'ZONGHENG_RENDER|ZONGHENG_CLIENT_CHECK'
+Remove-Item Env:ZONGHENG_RENDER_BENCH, Env:ZONGHENG_CLIENT_CHECK
+```
+
+日志按微秒记录地表和蓝图的中位数、第 95 百分位数和最大值。四组数据后应出现 `ZONGHENG_CLIENT_CHECK_PASS step=201`。基准模式单独运行，常规客户端验收时应关闭它。

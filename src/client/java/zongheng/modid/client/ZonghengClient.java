@@ -2,16 +2,24 @@ package zongheng.modid.client;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientChunkEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.*;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+import net.fabricmc.fabric.api.resource.ResourceManagerHelper;
+import net.fabricmc.fabric.api.resource.SimpleSynchronousResourceReloadListener;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
+import net.minecraft.resource.ResourceManager;
+import net.minecraft.resource.ResourceType;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.math.ChunkPos;
 import org.lwjgl.glfw.GLFW;
 import zongheng.modid.Model.*;
 import zongheng.modid.Wire;
+import zongheng.modid.Zongheng;
 
 public final class ZonghengClient implements ClientModInitializer {
 	static KeyBinding shortcut;
@@ -21,6 +29,14 @@ public final class ZonghengClient implements ClientModInitializer {
 
 	@Override
 	public void onInitializeClient() {
+		ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(new SimpleSynchronousResourceReloadListener() {
+			@Override public Identifier getFabricId() { return Zongheng.id("planner_meshes"); }
+			@Override public void reload(ResourceManager manager) {
+				if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) screen.blockMeshes.close();
+			}
+		});
+		ClientChunkEvents.CHUNK_LOAD.register((world,chunk)->invalidateTerrain(chunk.getPos()));
+		ClientChunkEvents.CHUNK_UNLOAD.register((world,chunk)->invalidateTerrain(chunk.getPos()));
 		if (net.fabricmc.loader.api.FabricLoader.getInstance().isDevelopmentEnvironment()
 				&& Boolean.parseBoolean(System.getenv("ZONGHENG_CLIENT_CHECK"))) {
 			try {
@@ -65,6 +81,10 @@ public final class ZonghengClient implements ClientModInitializer {
 		WorldRenderEvents.AFTER_ENTITIES.register(context -> {
 			if (editor != null && editor.projection && editor.scene != null) editor.project(context);
 		});
+	}
+
+	private static void invalidateTerrain(ChunkPos chunk) {
+		if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) screen.terrain.invalidate(chunk);
 	}
 
 	public static void onToolbarSlot() {

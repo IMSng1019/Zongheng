@@ -83,6 +83,63 @@ class BlueprintTest {
 		assertTrue(back.stream().allMatch(c -> c.pos().getX() == 0 || c.pos().getY() == 17 || c.pos().getZ() == 0));
 	}
 
+	@Test void smallPlansCullAcrossSectionBoundariesWithoutLosingLowerPicks() {
+		var bottom=stone(new BlockPos(-1,63,-1));
+		var top=stone(bottom.pos().up());
+		var scene=new Blueprint(List.of(bottom,top));
+		var cam=new MapCamera();
+		cam.focus(bottom.pos());
+		cam.layout(300,200);
+		cam.zoom=16;
+		var clip=new Clip();
+		assertEquals(List.of(top),scene.collect(cam,300,200,clip,false,false));
+		assertEquals(List.of(top,bottom),scene.pick(cam,cam.px(top.pos()),cam.py(top.pos()),clip,false,true,null));
+		assertEquals(List.of(bottom,top),scene.collect(cam,300,200,clip,false,true));
+		clip.cutAt(63);
+		assertEquals(List.of(bottom),scene.collect(cam,300,200,clip,false,false));
+		clip.reset();
+		cam.orbit=true;
+		cam.layout(300,200);
+		assertEquals(List.of(bottom,top),scene.collect(cam,300,200,clip,false,false));
+	}
+
+	@Test void transparentAndPartialBlocksNeverHideTheFloor() {
+		var base=stone(new BlockPos(0,63,0));
+		var cam=new MapCamera();
+		cam.layout(300,200);
+		cam.zoom=16;
+		for (var block:List.of(Blocks.GLASS,Blocks.OAK_FENCE,Blocks.RAIL)) {
+			var above=new Cell(base.pos().up(),block.getDefaultState(),"测试",false,false);
+			var scene=new Blueprint(List.of(base,above));
+			assertEquals(List.of(base,above),scene.collect(cam,300,200,new Clip(),false,false));
+		}
+	}
+
+	@Test void meshCandidatesIncludeOnlyExposedStaticModelsInsideTheSlice() {
+		var p=new BlockPos(-16,63,0);
+		var floor=stone(p);
+		var cap=stone(p.up());
+		var rail=new Cell(p.east(),Blocks.RAIL.getDefaultState(),"铁轨",false,false);
+		var chest=new Cell(p.east(2),Blocks.CHEST.getDefaultState(),"设备",false,false);
+		var glass=new Cell(p.east(3),Blocks.BLUE_STAINED_GLASS.getDefaultState(),"染色玻璃",false,false);
+		var scene=new Blueprint(List.of(floor,cap,rail,chest,glass));
+		var cam=new MapCamera();
+		cam.layout(300,200);
+		cam.focus(p);
+		cam.zoom=16;
+		var clip=new Clip();
+		var cells=new java.util.ArrayList<Cell>();
+		scene.collect(cam,300,200,clip,false,false);
+		for (var section:scene.activeSections()) cells.addAll(scene.staticModels(section,cam,clip));
+		assertEquals(List.of(rail,cap),cells);
+		cells.clear();
+		clip.cutAt(63);
+		clip.max[0]=p.getX();
+		scene.collect(cam,300,200,clip,false,false);
+		for (var section:scene.activeSections()) cells.addAll(scene.staticModels(section,cam,clip));
+		assertEquals(List.of(floor),cells);
+	}
+
 	@Test void statusCubeAndNativeModelUseTheirOwnHitGeometry() {
 		var p = new BlockPos(4, 75, 21);
 		var post = new Cell(p, Blocks.OAK_FENCE.getDefaultState(), "护栏", false, false);
@@ -96,5 +153,27 @@ class BlueprintTest {
 		int x = cam.px(p) + 8, y = cam.py(p);
 		assertEquals(List.of(road), scene.pick(cam, x, y, clip, false, true, null));
 		assertEquals(List.of(post, road), scene.pick(cam, x, y, clip, false, false, null));
+	}
+
+	@Test void crossingAQuadrantOnlyChangesTheBatchWhoseFacesAreRevealed() {
+		var p=new BlockPos(3,3,3);
+		var lower=stone(p);
+		var isolated=stone(p.east(16));
+		var scene=new Blueprint(List.of(lower,stone(p.up()),stone(p.east()),stone(p.south()),isolated));
+		var cam=new MapCamera();
+		cam.orbit=true;
+		cam.layout(500,500);
+		cam.zoom=8;
+		var clip=new Clip();
+		scene.collect(cam,500,500,clip,false,false);
+		var a=scene.activeSections().get(0);
+		var b=scene.activeSections().get(1);
+		var first=scene.staticModels(a,cam,clip);
+		var second=scene.staticModels(b,cam,clip);
+		assertFalse(first.contains(lower));
+		assertEquals(List.of(isolated),second);
+		cam.rotate(Math.PI/.012,0);
+		assertTrue(scene.staticModels(a,cam,clip).contains(lower));
+		assertEquals(second,scene.staticModels(b,cam,clip));
 	}
 }

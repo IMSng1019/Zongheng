@@ -521,6 +521,7 @@ final class Editor extends ToolScreen {
 
 	@Override
 	public void removed() {
+		super.removed();
 		if (drag!=Drag.IDLE) mouseReleased(0,0,0);
 		flush();
 	}
@@ -862,7 +863,7 @@ final class Editor extends ToolScreen {
 		cam.layout(mapW,mapH);
 		g.enableScissor(0, HEADER, mapW, height - FOOT);
 		g.fillGradient(0, HEADER, mapW, height - FOOT, 0xff182a32, 0xff101920);
-		if (showSurface) Blueprint.surface(this,cam,clip);
+		if (showSurface) terrain.render(this,cam,clip);
 		boolean overlayGrid=cam.blockScale() && !cam.orbit && detailed && compare!=Compare.CHANGES;
 		if (!overlayGrid) cam.grid(g,layer());
 		hint = "左键增点或拖动 · 右键平移 · 滚轮缩放 · 3D 左拖旋转";

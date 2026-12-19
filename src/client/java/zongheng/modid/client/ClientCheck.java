@@ -67,6 +67,11 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				}
 				case 1 -> {
 					if (mc.world==null || mc.player==null || mc.currentScreen!=null || mc.player.age<30) return;
+					if (Boolean.parseBoolean(System.getenv("ZONGHENG_RENDER_BENCH"))) {
+						mc.setScreen(new ClientCheckRender());
+						step=201;
+						return;
+					}
 					if (Boolean.getBoolean("zongheng.test.strict")) {
 						strict = new zongheng.modid.server.ClientCheckAtp();
 						step = 100;
@@ -147,6 +152,9 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				}
 				case 200 -> {
 					if (shortcuts.tick(mc, editor)) passed(mc);
+				}
+				case 201 -> {
+					if (mc.currentScreen instanceof ClientCheckRender bench && bench.finished()) passed(mc);
 				}
 				case 4 -> {
 					editor.projection=true;

@@ -1,6 +1,11 @@
 package zongheng.modid.client;
 
+import net.minecraft.client.render.BufferBuilder;
+import net.minecraft.client.render.VertexFormat;
+import net.minecraft.client.render.VertexFormats;
 import net.minecraft.util.math.BlockPos;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -73,5 +78,53 @@ class MapCameraTest {
 			}
 			cam.rotate(Math.PI / .024, 0);
 		}
+	}
+
+	@Test void sectionMatrixMatchesBlockCentersAndFlatTerrainAtLargeCoordinates() {
+		var origin=new BlockPos(29_999_872,-48,-29_999_888);
+		var p=origin.add(11,7,14);
+		cam.focus(p.up(3));
+		cam.zoom=19.7;
+		for (boolean orbit:new boolean[]{false,true}) {
+			cam.orbit=orbit;
+			cam.layout(285,198);
+			cam.pan(-15,12);
+			for (int i=0;i<4;i++) {
+				var center=new Vector3f(11.5f,7.5f,14.5f);
+				cam.transform(new Matrix4f(),origin,false).transformPosition(center);
+				assertEquals(cam.sx(p.getX(),p.getZ()),center.x,1e-3);
+				assertEquals(cam.sy(p.getX(),p.getY(),p.getZ()),center.y,1e-3);
+				assertEquals(140+cam.depth(p)*.08,center.z,1e-3);
+				var top=new Vector3f(11.5f,8,14.5f);
+				cam.transform(new Matrix4f(),origin,true).transformPosition(top);
+				assertEquals(center.x,top.x,1e-3);
+				assertEquals(cam.sy(p.getX(),p.getY()+.5,p.getZ()),top.y,1e-3);
+				assertEquals(0,top.z,1e-3);
+				cam.rotate(Math.PI/.024,0);
+			}
+		}
+	}
+
+	@Test void statusMeshEmitsOneTopFaceOrThreeVisibleFacesPerCell() {
+		cam.focus(point);
+		cam.zoom=16;
+		var buffer=new BufferBuilder(256);
+		for (boolean orbit:new boolean[]{false,true}) {
+			cam.orbit=orbit;
+			cam.layout(300,200);
+			buffer.begin(VertexFormat.DrawMode.QUADS,VertexFormats.POSITION_COLOR);
+			cam.voxel(buffer,new Matrix4f(),point,ToolScreen.RED);
+			var data=buffer.end();
+			try {
+				assertEquals(orbit?12:4,data.getParameters().vertexCount());
+				if (!orbit) {
+					assertEquals(cam.px(point)+7.5,data.getVertexBuffer().getFloat(0),.001);
+					assertEquals(cam.py(point)+7.5,data.getVertexBuffer().getFloat(4),.001);
+				}
+			} finally {
+				data.release();
+			}
+		}
+		buffer.close();
 	}
 }
