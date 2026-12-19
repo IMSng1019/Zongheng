@@ -13,6 +13,7 @@ final class RouteCanvas {
 	private final MapCamera cam;
 	private final RouteDraft edit;
 	private final Clip clip;
+	final RouteLayers layers;
 	private final Map<String,List<Template>> sets;
 	private static final int MAX_SKETCH_LENGTH=32000;
 
@@ -21,6 +22,7 @@ final class RouteCanvas {
 		this.cam=cam;
 		this.edit=edit;
 		this.clip=clip;
+		this.layers=screen==null?new RouteLayers(edit,clip):screen.layers;
 		this.sets=sets;
 	}
 
@@ -29,21 +31,22 @@ final class RouteCanvas {
 		var seen=new HashSet<BlockPos>();
 		for (int i = 0; i < displayed.size(); i++) {
 			Point p = displayed.get(i);
-			if (!clip.contains(p.pos())) continue;
+			if (!clip.contains(p.pos()) || !cam.visible(p.pos()) || !previous && !layers.handle(i)) continue;
 			int a = cam.px(p.pos()), b = cam.py(p.pos());
 			if (!seen.add(p.pos())) {
 				g.drawBorder(a-6,b-6,13,13,!previous&&edit.includes(i)?GOLD:TEAL);
 				continue;
 			}
 			int color = !previous && edit.includes(i) ? GOLD : p.station() ? Blueprint.KEEP : WHITE;
+			if (!previous && layers.locked(i)) color=MUTED;
 			if (cam.blockScale() && !previous && edit.includes(i)) cam.frame(g,p.pos(),p.pos(),false,GOLD);
 			g.fill(a-4,b-4,a+5,b+5,INK);
 			g.fill(a-3,b-3,a+4,b+4,color);
-			if (!junctions.containsKey(p.pos()) && (i == edit.selected || cam.zoom >= 2))
+			if ((!layers.junctions || !junctions.containsKey(p.pos())) && (i == edit.selected || cam.zoom >= 2))
 				screen.text((p.station() ? "站" : "") + (i+1),a+5,b+2,color);
 		}
 		for (var e : junctions.entrySet()) {
-			if (!clip.contains(e.getKey())) continue;
+			if (!layers.junction(e.getKey()) || !cam.visible(e.getKey())) continue;
 			int a = cam.px(e.getKey()), b = cam.py(e.getKey());
 			g.drawBorder(a-6,b-6,13,13,GOLD);
 			screen.text(e.getValue().isBlank() ? "命名" : e.getValue(),a+7,b-8,GOLD);
@@ -65,6 +68,8 @@ final class RouteCanvas {
 		for (int i=0; i+1<path.size(); i++) {
 			Point a=path.get(i), b=path.get(i+1);
 			if (b.branchStart()) { from++; continue; }
+			int to=from+RouteDraft.length(a,b);
+			if (!previous && !layers.leg(i)) { from=to; continue; }
 			var turn = bend(a,b,false);
 			if (!previous && (edit.selected == i || edit.selected == i + 1) &&
 					a.pos().getX()!=b.pos().getX() && a.pos().getZ()!=b.pos().getZ()) {
@@ -73,7 +78,7 @@ final class RouteCanvas {
 				cam.line(g,alt,b.pos(),1,0xa5fcbf60);
 			}
 			int c = previous ? RED : edit.selected == i && edit.segment ? GOLD : 0xd46bffe0;
-			int to=from+RouteDraft.length(a,b);
+			if (!previous && layers.locked(i)) c=MUTED;
 			if (cam.blockScale() && !centers.isEmpty() && to<centers.size()) {
 				// Inclines can have long level approaches. Follow the same blocks used for snapping.
 				for (int j=from;j<to;j++) {
@@ -92,6 +97,7 @@ final class RouteCanvas {
 	}
 
 	void reference(Line line) {
+		if (!layers.references()) return;
 		var points=line.path();
 		for (int i=1;i<points.size();i++) {
 			if (line.pathBreaks().contains(i)) continue;
@@ -108,8 +114,9 @@ final class RouteCanvas {
 	}
 
 	BlockPos snapReference(List<BlockPos> path,Set<Integer> breaks,double x,double y) {
+		if (!layers.references()) return null;
 		BlockPos best=null;
-		double distance=Math.max(5,cam.zoom*.72);
+		double distance=Double.POSITIVE_INFINITY;
 		for (int i=1;i<path.size();i++) {
 			if (breaks.contains(i)) continue;
 			var a=path.get(i-1);
@@ -117,14 +124,12 @@ final class RouteCanvas {
 			int dx=b.getX()-a.getX(),dy=b.getY()-a.getY(),dz=b.getZ()-a.getZ();
 			int length=Math.max(Math.abs(dx),Math.abs(dz));
 			if (length==0 || dx!=0 && dz!=0) continue;
-			double ax=cam.sx(a.getX(),a.getZ()),ay=cam.sy(a.getX(),a.getY(),a.getZ());
-			double u=cam.sx(b.getX(),b.getZ())-ax, v=cam.sy(b.getX(),b.getY(),b.getZ())-ay;
-			double t=((x-ax)*u+(y-ay)*v)/Math.max(1e-10,u*u+v*v);
+			double t=fraction(x,y,a,b);
 			int n=(int)Math.round(Math.min(1,Math.max(0,t))*length);
 			var p=a.add(Integer.signum(dx)*n,(int)Math.round((double)n*dy/length),Integer.signum(dz)*n);
-			if (!clip.contains(p) || cam.blockScale() && !hit(x,y,p,0)) continue;
-			double d=Math.hypot(cam.sx(p.getX(),p.getZ())-x,cam.sy(p.getX(),p.getY(),p.getZ())-y);
-			if (d<distance) { distance=d; best=p; }
+			if (!clip.contains(p) || !cam.visible(p) || cam.blockScale() && !hit(x,y,p,0)) continue;
+			double d=Math.hypot(cam.sx(p.getX(),p.getY(),p.getZ())-x,cam.sy(p.getX(),p.getY(),p.getZ())-y);
+			if (d<distance && d<Math.max(5,cam.scaleAt(p)*.72)) { distance=d; best=p; }
 		}
 		return best;
 	}
@@ -133,7 +138,7 @@ final class RouteCanvas {
 		if (!extend) edit.select(-1,false);
 		for (int i=0;i<edit.points.size();i++) {
 			var p=edit.points.get(i).pos();
-			if (!clip.contains(p) || edit.includes(i)) continue;
+			if (!layers.handle(i) || layers.locked(i) || !cam.visible(p) || !clip.contains(p) || edit.includes(i)) continue;
 			int x=cam.px(p), y=cam.py(p);
 			if (x>=Math.min(x0,x1) && x<=Math.max(x0,x1) && y>=Math.min(y0,y1) && y<=Math.max(y0,y1))
 				edit.toggle(i);
@@ -155,7 +160,7 @@ final class RouteCanvas {
 		int dx=limit+1, dz=limit+1;
 		int x=target.getX(), z=target.getZ();
 		for (int i=0;i<edit.points.size();i++) {
-			if (index<edit.points.size() && edit.includes(i)) continue;
+			if (!layers.handle(i) || index<edit.points.size() && edit.includes(i)) continue;
 			BlockPos p=edit.points.get(i).pos();
 			int u=Math.abs(p.getX()-target.getX()),v=Math.abs(p.getZ()-target.getZ());
 			if (u<dx) { x=p.getX(); dx=u; }
@@ -169,23 +174,25 @@ final class RouteCanvas {
 		if(view==null || view.plan().centers().size()<2) return List.of();
 		var centers=view.plan().centers();
 		var candidates=new ArrayList<Snap>();
-		double radius=Math.max(5,cam.zoom*.72);
 		int from=0;
 		var points=view.info().draft().points();
 		for (int i=0;i+1<points.size();i++) {
 			if (points.get(i+1).branchStart()) { from++; continue; }
 			BlockPos a=points.get(i).pos(), b=points.get(i+1).pos();
 			int to=from+Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ());
+			if (!layers.leg(i)) { from=to; continue; }
 			Snap best=null;
 			for(int j=from;j<=to && j<centers.size();j++) {
 				BlockPos p=centers.get(j);
-				if(!clip.contains(p)) continue;
-				double dx=cam.sx(p.getX(),p.getZ())-x;
+				if(!clip.contains(p) || !cam.visible(p)) continue;
+				double radius=Math.max(5,cam.scaleAt(p)*.72);
+				double dx=cam.sx(p.getX(),p.getY(),p.getZ())-x;
 				if (Math.abs(dx)>radius) continue;
 				double dy=cam.sy(p.getX(),p.getY(),p.getZ())-y;
 				if (dx*dx+dy*dy>radius*radius || cam.blockScale() && !hit(x,y,p,0)) continue;
 				double distance=Math.sqrt(dx*dx+dy*dy);
-				if(best==null || distance<best.distance) best=new Snap(i,p,distance,cam.depth(p));
+				if(best==null || distance<best.distance || distance==best.distance && cam.depth(p)>best.depth)
+					best=new Snap(i,p,distance,cam.depth(p));
 			}
 			if(best!=null) candidates.add(best);
 			from=to;
@@ -196,12 +203,12 @@ final class RouteCanvas {
 
 	void sketch() {
 		var g=screen.g;
-		if(edit.points.size()<2) return;
+		if(edit.points.size()<2 || !layers.lines()) return;
 		int begin=edit.size()>1 ? 0 : Math.max(0, edit.selected-1);
 		for(int i=begin;i<edit.points.size()-1;i++) {
 			if (!edit.includes(i) && !edit.includes(i+1) && !(edit.segment && i==edit.selected+1)) continue;
 			Point a=edit.points.get(i),b=edit.points.get(i+1);
-			if (b.branchStart()) continue;
+			if (b.branchStart() || !layers.leg(i)) continue;
 			BlockPos turn=bend(a,b,false);
 			var start=a.pos();
 			var end=b.pos();
@@ -217,6 +224,7 @@ final class RouteCanvas {
 		for(int i=begin; i<edit.points.size();i++) {
 			if (!edit.includes(i) && !edit.includes(i-1) && !edit.includes(i+1)) continue;
 			Point p=edit.points.get(i);
+			if (!layers.handle(i)) continue;
 			if (!p.station() && p.junction().isEmpty()) continue;
 			var kind=p.station()?zongheng.modid.template.Kind.STATION:zongheng.modid.template.Kind.JUNCTION;
 			var selectedName=edit.choices.getOrDefault(kind.name(),edit.choices.get("@prefer."+kind.name()));
@@ -274,7 +282,7 @@ final class RouteCanvas {
 			for (int i=-radius;i<=length+radius;i++) {
 				var p=estimate(a,b,length,run,i);
 				int x=cam.px(p),y=cam.py(p);
-				if (x < -margin || x>screen.mapW+margin || y<HEADER-margin || y>HEADER+screen.mapH+margin) continue;
+				if (!cam.visible(p) || x < cam.left()-margin || x>cam.left()+cam.width()+margin || y<HEADER-margin || y>HEADER+cam.height()+margin) continue;
 				for (int side=-radius;side<=radius;side++) {
 					if (edit.gauge==0 && side==0) continue;
 					// Extend the outside lane through the bend and trim the inside one to the same corner.
@@ -296,15 +304,27 @@ final class RouteCanvas {
 	}
 
 	boolean hit(double x, double y, BlockPos p, int dy) {
+		if (!cam.visible(p)) return false;
+		if (dy==0 && cam.blockScale() && cam.side())
+			return Math.hypot(x-cam.px(p),y-cam.py(p))<=Math.max(2,cam.scaleAt(p)*.5);
 		if (dy==0 && cam.blockScale()) return cam.ground(x,y,p.getY()).equals(p);
 		return Math.hypot(x - cam.px(p),y - cam.py(p) - dy) < 7;
 	}
 
+	double fraction(double x,double y,BlockPos a,BlockPos b) {
+		double ax=cam.sx(a.getX(),a.getY(),a.getZ()),ay=cam.sy(a.getX(),a.getY(),a.getZ());
+		double u=cam.sx(b.getX(),b.getY(),b.getZ())-ax, v=cam.sy(b.getX(),b.getY(),b.getZ())-ay;
+		if (u*u+v*v<1e-10) return cam.depth(a)>=cam.depth(b)?0:1;
+		double t=((x-ax)*u+(y-ay)*v)/(u*u+v*v);
+		return cam.segmentFraction(a,b,Math.max(0,Math.min(1,t)));
+	}
+
 	boolean near(double x,double y,BlockPos a,BlockPos b) {
+		if (!cam.visible(a) && !cam.visible(b)) return false;
 		double ax=cam.px(a),ay=cam.py(a), dx=cam.px(b)-ax, dy=cam.py(b)-ay;
 		if (dx==0 && dy==0) return false;
 		double t = Math.min(1,Math.max(0,((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy)));
-		if (cam.blockScale() && a.getY()==b.getY()) {
+		if (cam.blockScale() && !cam.side() && a.getY()==b.getY()) {
 			var p=cam.ground(x,y,a.getY());
 			return p.getX()>=Math.min(a.getX(),b.getX()) && p.getX()<=Math.max(a.getX(),b.getX())
 				&& p.getZ()>=Math.min(a.getZ(),b.getZ()) && p.getZ()<=Math.max(a.getZ(),b.getZ());

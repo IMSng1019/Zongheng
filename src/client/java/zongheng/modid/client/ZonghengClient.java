@@ -84,7 +84,7 @@ public final class ZonghengClient implements ClientModInitializer {
 	}
 
 	private static void invalidateTerrain(ChunkPos chunk) {
-		if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) screen.terrain.invalidate(chunk);
+		if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) screen.invalidateTerrain(chunk);
 	}
 
 	public static void onToolbarSlot() {

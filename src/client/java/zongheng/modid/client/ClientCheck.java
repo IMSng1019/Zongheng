@@ -195,6 +195,33 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				}
 				case 84 -> {
 					screenshot(mc,"blocks-3d");
+					checkNavigation(mc);
+					step=220;
+					wait=7;
+				}
+				case 220 -> {
+					screenshot(mc,"editor-views");
+					editor.keyPressed(GLFW.GLFW_KEY_SPACE,0,0);
+					for (char c:"车站".toCharArray()) editor.charTyped(c,0);
+					step=221;
+					wait=3;
+				}
+				case 221 -> {
+					if (!editor.modal()) throw new IllegalStateException("搜索框未打开");
+					screenshot(mc,"editor-search");
+					editor.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);
+					editor.keyPressed(GLFW.GLFW_KEY_SPACE,0,0);
+					for (char c:"视角书签".toCharArray()) editor.charTyped(c,0);
+					editor.keyPressed(GLFW.GLFW_KEY_ENTER,0,0);
+					if (editor.modal() || !field("panelMode").toString().equals("BOOKMARKS"))
+						throw new IllegalStateException("命令搜索或回车执行失败");
+					editor.keyPressed(GLFW.GLFW_KEY_Q,0,GLFW.GLFW_MOD_CONTROL);
+					editor.keyPressed(GLFW.GLFW_KEY_8,0,0);
+					var camera=(MapCamera)field("cam");
+					if (camera.perspective() || camera.pivot()==null || (boolean)field("split"))
+						throw new IllegalStateException("合并或恢复书签失败");
+					((Rulers)field("rulers")).clear();
+					editor.tab(Editor.Tab.ROUTE);
 					invoke("fit");
 					editor.mouseScrolled(editor.mapW/2.0,editor.height/2.0,0,1.6);
 					step=4;
@@ -755,7 +782,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 
 	private void checkPen(BlockPos center) throws ReflectiveOperationException {
 		var cam=(MapCamera)field("cam");
-		cam.focus(center);
+		editor.locate(center);
 		cam.orbit=true;
 		cam.zoom=4.25;
 		cam.layout(editor.mapW,editor.mapH);
@@ -775,6 +802,30 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		editor.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);
 		var original=editor.draft();
 		if (original.points().size()!=6) throw new IllegalStateException("收笔后控制点错误 "+original.points());
+		var selection=(RouteDraft)field("edit");
+		selection.select(1,false);
+		editor.keyPressed(GLFW.GLFW_KEY_G,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_X,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_3,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_ENTER,0,0);
+		if (!editor.draft().points().get(1).pos().equals(b.east(3)) || !editor.draft().points().get(2).pos().equals(c.east(3)))
+			throw new IllegalStateException("键盘精确平移未保持直角");
+		editor.layers.toggleLock(0);
+		invoke("back");
+		if (editor.draft().equals(original)) throw new IllegalStateException("撤销修改了锁定线");
+		editor.layers.toggleLock(0);
+		invoke("back");
+		if (!editor.draft().equals(original)) throw new IllegalStateException("精确平移撤销失败");
+		selection.select(0,true);
+		editor.keyPressed(GLFW.GLFW_KEY_D,0,GLFW.GLFW_MOD_SHIFT);
+		editor.keyPressed(GLFW.GLFW_KEY_Z,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_8,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_ENTER,0,0);
+		if (!editor.draft().branched() || editor.draft().points().stream().noneMatch(p->p.pos().equals(a.south(8))))
+			throw new IllegalStateException("复制路段没有按偏移量接入");
+		invoke("back");
+		if (!editor.draft().equals(original)) throw new IllegalStateException("副本与连接线未一起撤销");
+		Zongheng.LOGGER.info("纵横客户端测试 · G 数值移动、图层锁定、Shift+D 副本接入和整步撤销通过");
 		var mid=c.east(10);
 		for (var point:java.util.List.of(mid.west(5),mid.east(5))) {
 			editor.mouseClicked(cam.px(point),cam.py(point),1);
@@ -800,6 +851,72 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 		if (!editor.draft().equals(original)) throw new IllegalStateException("取消拖动或右键平移造成了编辑");
 		cam.focus(center);
 		click(cam.px(d),cam.py(d));
+	}
+
+	private void checkNavigation(MinecraftClient mc) throws ReflectiveOperationException {
+		MapCamera cam=(MapCamera)field("cam");
+		var route=editor.draft();
+		var at=RouteCanvas.bend(route.points().get(0),route.points().get(1),false).south(2);
+		var clip=(Clip)field("clip");
+		int x=cam.px(at),y=cam.py(at);
+		editor.mouseClicked(x,y,2);
+		editor.beginNavigation(true);
+		editor.mouseReleased(x,y,2);
+		if (!at.equals(cam.pivot())) throw new IllegalStateException("未钉住轨道中心 "+cam.pivot());
+		var initial=cam.snapshot();
+		editor.keyPressed(GLFW.GLFW_KEY_8,0,GLFW.GLFW_MOD_CONTROL);
+		var stored=new ViewBookmarks(new LocalDrafts(mc,editor.dimension,s->{}).bookmarks(),s->{});
+		if (stored.get(7)==null || !stored.get(7).camera().equals(initial)) throw new IllegalStateException("书签未落盘");
+		editor.mouseClicked(x,y,2);
+		editor.mouseDragged(x+33,y+12,2,33,12);
+		editor.mouseReleased(x+33,y+12,2);
+		if (cam.px(at)!=x || cam.py(at)!=y || initial.yaw()==cam.yaw()) throw new IllegalStateException("中键绕点失败");
+		editor.mouseClicked(x,y,2);
+		editor.beginNavigation(true);
+		editor.mouseDragged(x+8,y+9,2,8,9);
+		editor.mouseReleased(x+8,y+9,2);
+		if (cam.px(at)!=x+8 || cam.py(at)!=y+9 || !at.equals(cam.pivot())) throw new IllegalStateException("平移后参考点意外变化");
+		editor.keyPressed(GLFW.GLFW_KEY_KP_3,0,0);
+		cam.finishTransition();
+		if (!cam.side()) throw new IllegalStateException("未对齐正侧面");
+		clip.cutAt(at.getY()-1);
+		editor.keyPressed(GLFW.GLFW_KEY_8,0,0);
+		if (!initial.equals(cam.snapshot()) || clip.cutaway()) throw new IllegalStateException("旋转中心、相机或剖面未恢复");
+		for (String command:java.util.List.of("沿线路观察","从侧面观察")) {
+			editor.keyPressed(GLFW.GLFW_KEY_SPACE,0,0);
+			for (char c:command.toCharArray()) editor.charTyped(c,0);
+			editor.keyPressed(GLFW.GLFW_KEY_ENTER,0,0);
+			cam.finishTransition();
+			if (!cam.side() || !at.equals(cam.pivot())) throw new IllegalStateException("线路视角未对齐或丢失旋转中心");
+		}
+		editor.keyPressed(GLFW.GLFW_KEY_8,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_SLASH,0,0);
+		if (!editor.layers.isolated()) throw new IllegalStateException("未隔离选段");
+		editor.keyPressed(GLFW.GLFW_KEY_SLASH,0,0);
+		if (!initial.equals(cam.snapshot())) throw new IllegalStateException("隔离未恢复");
+		editor.keyPressed(GLFW.GLFW_KEY_M,0,0);
+		click(x,y);
+		click(cam.px(at.south(3)),cam.py(at.south(3)));
+		editor.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);
+		if (((Rulers)field("rulers")).size()!=1) throw new IllegalStateException("标尺未保留");
+		editor.keyPressed(GLFW.GLFW_KEY_G,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_Y,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_2,0,0);
+		editor.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);
+		if (!route.equals(editor.draft())) throw new IllegalStateException("取消变换修改了草稿");
+		editor.keyPressed(GLFW.GLFW_KEY_Q,0,GLFW.GLFW_MOD_CONTROL);
+		var second=(MapCamera)field("cam");
+		if (second==cam || !second.orbit || cam.orbit) throw new IllegalStateException("双视图相机未分离");
+		int divider=second.left()-2;
+		editor.mouseClicked(divider,y,0);
+		editor.mouseDragged(divider-12,y,0,-12,0);
+		editor.mouseReleased(divider-12,y,0);
+		if (second.left()!=divider-10) throw new IllegalStateException("分隔条拖动失败");
+		editor.keyPressed(GLFW.GLFW_KEY_KP_5,0,0);
+		if (!second.perspective() || cam.perspective()) throw new IllegalStateException("透视投影未分离");
+		cam.zoom=10;
+		second.zoom=12;
+		Zongheng.LOGGER.info("纵横客户端测试 · 中键旋转、标准视图、书签读回、隔离、标尺、取消变换、分屏和透视通过");
 	}
 
 	private void drag(MapCamera cam,BlockPos from,BlockPos to,int button,boolean cancel) {

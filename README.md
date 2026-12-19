@@ -1,8 +1,14 @@
-# 纵横 Zongheng · 2.1.0
+# 纵横 Zongheng · 2.2.0
 
 在 Minecraft 1.20.4 生存世界里一起修建双线铁路和冰船道。路线、用料和施工进度由服务端保存。内置 31 份服主投影，可以另外上传个人套装。
 
-![在规划图中沿三维坐标轴调整拐点](docs/screenshots/zongheng-editor-axes.png)
+![双视图中检查轨道转角和测量距离](docs/screenshots/zongheng-editor-views.png)
+
+## 2.2.0 视角与精确编辑
+
+打开规划图，**Shift + 中键单击**固定旋转中心，**中键拖动**绕它观察。点右上角的坐标轴切换六个标准方向。在「视图」里可以并排打开俯视和 3D、切换正交或透视、沿线看净空、从侧面看坡度、管理本机书签。在「图层」里隐藏或锁定单条线路。
+
+按 **M** 测量，**/** 隔离所选，**G** 精确移动，**Shift + D** 复制并接入。按空格搜索命令。详见[视角、图层和变换操作手册](docs/editor-views.md)。本次沿用 2.1 的存档格式和通信通道。
 
 ## 2.1.0 线路编辑
 
@@ -32,7 +38,7 @@
 ## 安装
 
 1. 客户端与服务端使用 Minecraft 1.20.4、Fabric Loader 0.20.1 或以上和匹配的 Fabric API。开发验证使用 0.97.3+1.20.4。模组目标为 Java 17。
-2. 将同一份 [zongheng-2.1.0.jar](build/libs/zongheng-2.1.0.jar) 放入客户端和服务端的 `mods/`，单机只装一次。升级时移除旧的纵横 JAR，目录里只留这一份。`-sources.jar` 仅供读源码。无需另装 Litematica 或拷贝投影目录。
+2. 将同一份 [zongheng-2.2.0.jar](build/libs/zongheng-2.2.0.jar) 放入客户端和服务端的 `mods/`，单机只装一次。升级时移除旧的纵横 JAR，目录里只留这一份。`-sources.jar` 仅供读源码。无需另装 Litematica 或拷贝投影目录。
 3. **ATP 可选。** 纵横自带联动适配器。按 [Advanced Teleport](https://github.com/IMSng1019/advanced-teleport#安装与构建) 的说明在两端安装 ATP 1.2.0，通车验收后即可自动登记路网。未装 ATP 也能规划、审批、施工和巡检，日后加装无需更换纵横。
 4. 先备份世界，在副本上校验服务器保护规则、材料账及实际试车效果。首次运行后检查服务端日志中“纵横已加载 31 件默认样板”。
 
@@ -93,7 +99,7 @@
 
 设 `JAVA_HOME` 指向 JDK 25，使用仓库 Gradle Wrapper。编译适配器需要 ATP 1.2.0。可在相邻的 [ATP 工程](https://github.com/IMSng1019/advanced-teleport/tree/0d6405c184625029dae8905c3c2aa003400b7f7d) 中运行 `.\gradlew.bat remapJar`，生成 `../ATP/build/libs/advanced_teleport-1.2.0.jar`，或给纵横的构建命令追加 `"-PatpJar=路径"` 指定已有 JAR。
 
-`build` 生成 `build/libs/zongheng-2.1.0.jar`，自动核对文件名、联动适配器和 31 件样板。源码包单独放在 `build/sources/`。发行包不内嵌 ATP。`-PwithAtp` 仅用于在开发环境加载 ATP，不改变发行包。
+`build` 生成 `build/libs/zongheng-2.2.0.jar`，自动核对文件名、联动适配器和 31 件样板。源码包单独放在 `build/sources/`。发行包不内嵌 ATP。`-PwithAtp` 仅用于在开发环境加载 ATP，不改变发行包。
 
 ```powershell
 .\gradlew.bat test

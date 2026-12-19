@@ -23,6 +23,60 @@ class BlueprintTest {
 		return new Cell(p, Blocks.STONE.getDefaultState(), "路基", false, false);
 	}
 
+	@Test void alternatingPanesKeepIndependentVisibilityAndPickCaches() {
+		var p=new BlockPos(16,64,-15);
+		var low=stone(p);
+		var high=stone(p.up());
+		var plan=new Blueprint(List.of(low,high));
+		var left=new MapCamera();
+		left.layout(140,192);
+		left.focus(p);
+		left.zoom=9;
+		var right=new MapCamera();
+		right.layout(144,140,192);
+		right.focus(p);
+		right.zoom=9;
+		right.align(1,-1);
+		right.finishTransition();
+		var clip=new Clip();
+		var top=plan.collect(left,140,192,clip,false,false);
+		var hit=plan.pick(left,left.px(p),left.py(p),clip,false,true,null);
+		var bottom=plan.collect(right,140,192,clip,false,false);
+		assertEquals(low,plan.pick(right,right.px(p),right.py(p),clip,false,true,null).get(0));
+		assertEquals(List.of(high),top);
+		assertEquals(List.of(low),bottom);
+		assertSame(top,plan.collect(left,140,192,clip,false,false));
+		assertSame(hit,plan.pick(left,left.px(p),left.py(p),clip,false,true,null));
+	}
+
+	@Test void splitViewportPicksNearToFarFromBelowAndFromTheSide() {
+		var p=new BlockPos(15,65,-15);
+		var a=stone(p);
+		var b=stone(p.east());
+		var c=stone(p.down());
+		var plan=new Blueprint(List.of(a,b,c));
+		var cam=new MapCamera();
+		cam.layout(360,264,192);
+		cam.focus(p);
+		cam.zoom=14;
+		var clip=new Clip();
+		for (boolean perspective:new boolean[]{false,true}) {
+			cam.projection(perspective);
+			cam.align(0,1);
+			cam.finishTransition();
+			var east=plan.collect(cam,264,192,clip,false,false);
+			assertTrue(east.contains(b));
+			if (!perspective) assertFalse(east.contains(a));
+			assertEquals(List.of(b,a),plan.pick(cam,cam.px(p),cam.py(p),clip,false,true,null));
+			cam.align(1,-1);
+			cam.finishTransition();
+			var bottom=plan.collect(cam,264,192,clip,false,false);
+			assertTrue(bottom.contains(c));
+			if (!perspective) assertFalse(bottom.contains(a));
+			assertEquals(List.of(c,a),plan.pick(cam,cam.px(p),cam.py(p),clip,false,true,null));
+		}
+	}
+
 	@Test void topDownPickOwnsJustOneColumnAtGridEdges() {
 		var origin = new BlockPos(-17, 63, -15);
 		var west = stone(origin);

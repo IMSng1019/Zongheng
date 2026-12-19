@@ -2,10 +2,12 @@ package zongheng.modid.client;
 
 import net.minecraft.util.math.BlockPos;
 import java.util.Arrays;
+import java.util.Set;
 
 final class Clip {
 	final int[] min=new int[3], max=new int[3];
 	private int roof=Integer.MAX_VALUE;
+	private Mask mask;
 	Clip() { reset(); }
 
 	boolean cutaway() { return roof!=Integer.MAX_VALUE; }
@@ -26,12 +28,29 @@ final class Clip {
 		Arrays.fill(max,Integer.MAX_VALUE);
 	}
 
-	record Range(int left,int bottom,int north,int right,int top,int south) {}
-	Range key() { return new Range(min[0],min[1],min[2],max[0],ceiling(),max[2]); }
+	record State(int left,int bottom,int north,int right,int top,int south,int roof) {}
+	State snapshot() { return new State(min[0],min[1],min[2],max[0],max[1],max[2],roof); }
+
+	void restore(State s) {
+		min[0]=s.left; min[1]=s.bottom; min[2]=s.north;
+		max[0]=s.right; max[1]=s.top; max[2]=s.south;
+		roof=s.roof;
+	}
+
+	// Each change of model visibility needs a distinct cache key, without hashing the cells each frame.
+	private static final class Mask {
+		final Set<BlockPos> hidden;
+		Mask(Set<BlockPos> hidden) { this.hidden=hidden; }
+	}
+	void hide(Set<BlockPos> hidden) { mask=hidden.isEmpty()?null:new Mask(hidden); }
+
+	record Range(int left,int bottom,int north,int right,int top,int south,Mask mask) {}
+	Range key() { return new Range(min[0],min[1],min[2],max[0],ceiling(),max[2],mask); }
 
 	boolean contains(BlockPos p) {
 		return p.getX()>=min[0] && p.getX()<=max[0] && p.getY()>=min[1]
-			&& p.getY()<=ceiling() && p.getZ()>=min[2] && p.getZ()<=max[2];
+			&& p.getY()<=ceiling() && p.getZ()>=min[2] && p.getZ()<=max[2]
+			&& (mask==null || !mask.hidden.contains(p));
 	}
 
 	boolean intersects(BlockPos p) {

@@ -10,6 +10,7 @@ import org.lwjgl.glfw.GLFW;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Consumer;
 
 /** The same clipped row layout is used for the route inspector and the template workshop. */
@@ -27,6 +28,11 @@ abstract class ToolScreen extends Screen {
 	private TextFieldWidget field;
 	private String question;
 	private Consumer<String> accept;
+	record Command(String name, String keys, Runnable task) {}
+	private List<Command> commands;
+	private String query="";
+	private List<Command> results=List.of();
+	private int cursor;
 	private int maxScroll, rowY, listTop, listX;
 	private boolean inList;
 	private long messageUntil;
@@ -40,6 +46,8 @@ abstract class ToolScreen extends Screen {
 	ToolScreen(String title) {
 		super(Text.literal(title));
 	}
+
+	void invalidateTerrain(net.minecraft.util.math.ChunkPos chunk) { terrain.invalidate(chunk); }
 
 	@Override
 	public void removed() {
@@ -58,7 +66,8 @@ abstract class ToolScreen extends Screen {
 		sideW = Math.min(234, Math.max(140, width / 3));
 		mapW = width - sideW;
 		mapH = height - HEADER - FOOT;
-		if (field != null) input(question, field.getText(), accept);
+		if (field!=null && commands!=null) searchField(field.getText());
+		else if (field != null) input(question, field.getText(), accept);
 	}
 
 	void toast(String message) {
@@ -86,7 +95,9 @@ abstract class ToolScreen extends Screen {
 		draw();
 		boolean status = messageUntil > System.currentTimeMillis();
 		text(shorten(status ? message : hint, width - 12), 6, height - 12, status ? GOLD : MUTED);
-		if (accept != null) {
+		if (commands!=null) {
+			drawSearch(delta);
+		} else if (accept != null) {
 			actions.clear();
 			g.getMatrices().push();
 			g.getMatrices().translate(0,0,450);
@@ -111,9 +122,71 @@ abstract class ToolScreen extends Screen {
 
 	abstract void draw();
 
+	void search(List<Command> entries) {
+		commands=List.copyOf(entries);
+		results=commands;
+		query="";
+		cursor=0;
+		searchField("");
+	}
+
+	private int resultCount() { return Math.max(1,Math.min(7,(height-90)/19)); }
+	private int searchTop() { return Math.max(3,(height-70-resultCount()*19)/2); }
+	private int searchWidth() { return Math.min(344,width-20); }
+	private void searchField(String text) {
+		int w=searchWidth();
+		field=new TextFieldWidget(textRenderer,(width-w)/2+9,searchTop()+22,w-18,18,Text.literal("搜索规划图命令"));
+		field.setMaxLength(60);
+		field.setText(text);
+		field.setFocused(true);
+	}
+
+	private void filterCommands() {
+		String value=field.getText().strip().toLowerCase(Locale.ROOT);
+		if (query.equals(value)) return;
+		query=value;
+		results=commands.stream().filter(c->(c.name+" "+c.keys).toLowerCase(Locale.ROOT).contains(value)).toList();
+		cursor=0;
+	}
+
+	private void execute(Command c) {
+		dismiss();
+		c.task.run();
+	}
+
+	private void drawSearch(float delta) {
+		filterCommands();
+		actions.clear();
+		g.getMatrices().push();
+		g.getMatrices().translate(0,0,450);
+		g.fill(0,0,width,height,0xb3020608);
+		int w=searchWidth(),x=(width-w)/2,y=searchTop(),n=Math.max(1,Math.min(resultCount(),results.size())),h=67+n*19;
+		g.fill(x,y,x+w,y+h,PANEL);
+		g.drawBorder(x,y,w,h,TEAL);
+		text("搜索命令",x+9,y+7,TEAL);
+		text(results.isEmpty()?"0 项":(cursor+1)+" / "+results.size(),x+w-57,y+7,MUTED);
+		field.render(g,mx,my,delta);
+		int start=Math.max(0,Math.min(cursor-n/2,results.size()-n));
+		if (results.isEmpty()) text("没有匹配的命令",x+10,y+53,MUTED);
+		for (int i=start;i<Math.min(results.size(),start+n);i++) {
+			var c=results.get(i);
+			int t=y+45+(i-start)*19;
+			var a=new Action(x+8,t,w-16,18,()->execute(c));
+			actions.add(a);
+			g.fill(x+8,t,x+w-8,t+18,i==cursor?0xff257064:a.hit(mx,my)?0xff395057:INK);
+			int keyWidth=textWidth(c.keys);
+			text(shorten(c.name,w-34-keyWidth),x+13,t+5,WHITE);
+			text(c.keys,x+w-14-keyWidth,t+5,GOLD);
+		}
+		text("↑ ↓ 选择    回车执行    Esc 关闭",x+10,y+h-15,MUTED);
+		g.getMatrices().pop();
+	}
+
 	void text(String s, int x, int y, int color) {
 		g.drawTextWithShadow(textRenderer, s, x, y, color);
 	}
+
+	int textWidth(String s) { return textRenderer.getWidth(s); }
 
 	String shorten(String s, int w) {
 		return textRenderer.getWidth(s) > w ? textRenderer.trimToWidth(s, Math.max(0, w - 8)) + "…" : s;
@@ -230,17 +303,29 @@ abstract class ToolScreen extends Screen {
 	}
 
 	private void dismiss() {
+		commands=null;
+		results=List.of();
 		field = null;
 		accept = null;
 		actions.clear();
 	}
 
 	boolean modal() {
-		return accept != null;
+		return accept!=null || commands!=null;
 	}
 
 	@Override
 	public boolean keyPressed(int key, int scan, int modifiers) {
+		if (commands!=null) {
+			filterCommands();
+			if (key==GLFW.GLFW_KEY_ESCAPE) dismiss();
+			else if (key==GLFW.GLFW_KEY_ENTER || key==GLFW.GLFW_KEY_KP_ENTER) {
+				if (!results.isEmpty()) execute(results.get(cursor));
+			} else if (key==GLFW.GLFW_KEY_UP || key==GLFW.GLFW_KEY_DOWN) {
+				if (!results.isEmpty()) cursor=Math.floorMod(cursor+(key==GLFW.GLFW_KEY_UP?-1:1),results.size());
+			} else field.keyPressed(key,scan,modifiers);
+			return true;
+		}
 		if (modal()) {
 			if (key == GLFW.GLFW_KEY_ESCAPE) dismiss();
 			else if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) commit();
@@ -252,6 +337,7 @@ abstract class ToolScreen extends Screen {
 
 	@Override
 	public boolean charTyped(char chr, int mods) {
+		if (commands!=null && chr==' ' && field.getText().isEmpty()) return true;
 		return field != null && field.charTyped(chr, mods);
 	}
 
@@ -273,6 +359,11 @@ abstract class ToolScreen extends Screen {
 
 	@Override
 	public boolean mouseScrolled(double x, double y, double horizontal, double vertical) {
+		if (commands!=null) {
+			filterCommands();
+			cursor=Math.max(0,Math.min(results.size()-1,cursor-(int)Math.signum(vertical)));
+			return true;
+		}
 		if (modal()) return true;
 		if (x < mapW) return false;
 		scroll = Math.max(0, Math.min(maxScroll, scroll - (int) Math.round(vertical * 28)));

@@ -14,6 +14,15 @@ import java.util.*;
 
 /** Static models use section-local coordinates. Only the camera matrix changes during a pan. */
 final class BlockMeshes implements AutoCloseable {
+	private BlockMeshes secondary;
+
+	// A split view must not evict and rebake the other pane's GPU buffers every frame.
+	BlockMeshes forView(MapCamera cam) {
+		if (cam.left()==0) return this;
+		if (secondary==null) secondary=new BlockMeshes();
+		return secondary;
+	}
+
 	private record Batch(List<Cell> cells,MapMesh mesh) {}
 	private final Map<Blueprint.Section,Batch> meshes=new LinkedHashMap<>();
 	private final Set<Cell> baked=Collections.newSetFromMap(new IdentityHashMap<>());
@@ -21,7 +30,8 @@ final class BlockMeshes implements AutoCloseable {
 	private Blueprint source;
 	private MapCamera.View camera;
 	private Clip.Range range;
-	private int facingX,facingZ;
+	private int facingX,facingY,facingZ;
+	private boolean perspective;
 	private final MapMesh status=new MapMesh();
 	private MapCamera.View statusView;
 	private boolean statusStale;
@@ -43,14 +53,17 @@ final class BlockMeshes implements AutoCloseable {
 	List<Cell> render(DrawContext g,Blueprint scene,MapCamera cam,MapCamera.View view,Clip clip,List<Cell> visible) {
 		// The visibility snapshot is replaced each time the blueprint recomputes its list.
 		if (camera!=view || source!=scene) {
-			int x=cam.orbit?cam.facingX():0,z=cam.orbit?cam.facingZ():0;
-			if (source!=scene) close();
+			int x=cam.facingX(),y=cam.facingY(),z=cam.facingZ();
+			if (source!=scene) release();
 			source=scene;
 			var next=clip.key();
-			update(cam,clip,!next.equals(range) || x!=facingX || z!=facingZ);
+			// A perspective near-plane cut can change the block list without a quadrant change.
+			update(cam,clip,!next.equals(range) || x!=facingX || y!=facingY || z!=facingZ || perspective || cam.perspective());
 			range=next;
 			facingX=x;
+			facingY=y;
 			facingZ=z;
+			perspective=cam.perspective();
 			immediate.clear();
 			for (Cell cell:visible) if (!baked.contains(cell)) immediate.add(cell);
 			immediate.sort(Comparator.comparingDouble(c->cam.depth(c.pos())));
@@ -105,6 +118,12 @@ final class BlockMeshes implements AutoCloseable {
 	}
 
 	@Override public void close() {
+		if (secondary!=null) secondary.close();
+		secondary=null;
+		release();
+	}
+
+	private void release() {
 		status.close();
 		statusView=null;
 		for (var batch:meshes.values()) batch.mesh.close();

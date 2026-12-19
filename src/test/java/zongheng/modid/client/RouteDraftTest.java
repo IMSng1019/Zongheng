@@ -52,6 +52,30 @@ class RouteDraftTest {
 		checkHistory(edit, before);
 	}
 
+	@Test void layerLocksDoNotConsumeRejectedUndoOrRedoSteps() {
+		var edit = line();
+		var layers = new RouteLayers(edit, new Clip());
+		var original = edit.snapshot();
+		edit.draw(2, false, null, at(20, 16), VALID);
+		var next = edit.snapshot();
+		assertTrue(edit.changed(original));
+		layers.toggleLock(0);
+		assertThrows(IllegalArgumentException.class, () -> edit.restore(false, layers::validate));
+		assertEquals(next, edit.snapshot());
+		assertFalse(edit.restore(true, layers::validate));
+		layers.toggleLock(0);
+		assertTrue(edit.restore(false, layers::validate));
+		assertEquals(original, edit.snapshot());
+		layers.toggleHidden(1);
+		assertThrows(IllegalArgumentException.class, () -> edit.restore(true, layers::validate));
+		assertEquals(original, edit.snapshot());
+		assertFalse(edit.restore(false, layers::validate));
+		layers.toggleHidden(1);
+		assertTrue(edit.restore(true, layers::validate));
+		assertEquals(next, edit.snapshot());
+		assertFalse(edit.restore(true, layers::validate));
+	}
+
 	@Test void firstBranchGestureAddsAnchorAndNeverChangesMainTerminus() {
 		var edit = line();
 		edit.select(1, true);

@@ -62,6 +62,10 @@ final class LocalDrafts {
 		return folder.resolve(Objects.requireNonNull(slot)+".draft");
 	}
 
+	Path bookmarks() {
+		return folder==null?null:folder.resolve("views.dat");
+	}
+
 	List<Copy> available() {
 		return copies.values().stream().filter(c->!c.slot().equals(active))
 			.sorted(Comparator.comparingLong(Copy::time).reversed()).toList();

@@ -54,6 +54,7 @@ final class RouteTools {
 	private final RouteDraft edit;
 	private final MapCamera cam;
 	private final RouteCanvas canvas;
+	private final RouteLayers layers;
 	private final Clip clip;
 	private Node hover;
 
@@ -61,6 +62,7 @@ final class RouteTools {
 		this.edit=edit;
 		this.cam=cam;
 		this.canvas=canvas;
+		this.layers=canvas.layers;
 		this.clip=clip;
 	}
 
@@ -72,7 +74,7 @@ final class RouteTools {
 	}
 
 	private double distance(BlockPos p,double x,double y) {
-		return Math.hypot(cam.sx(p.getX(),p.getZ())-x,cam.sy(p.getX(),p.getY(),p.getZ())-y);
+		return Math.hypot(cam.sx(p.getX(),p.getY(),p.getZ())-x,cam.sy(p.getX(),p.getY(),p.getZ())-y);
 	}
 
 	Node nearest(double x,double y,Integer level) {
@@ -80,8 +82,9 @@ final class RouteTools {
 		double min=7;
 		for (int i=0;i<edit.points.size();i++) {
 			for (int k=0;k<2;k++) {
+				if (!layers.handle(i) || k==1 && !layers.leg(i)) continue;
 				var p=k==0?edit.points.get(i).pos():elbow(edit.points,i);
-				if (p==null || !clip.contains(p) || level!=null && p.getY()!=level) continue;
+				if (p==null || !clip.contains(p) || !cam.visible(p) || level!=null && p.getY()!=level) continue;
 				double d=distance(p,x,y);
 				if (d>min || cam.blockScale() && !canvas.hit(x,y,p,0) && d>3) continue;
 				if (best!=null && d==min && cam.depth(p)<=cam.depth(best.pos)) continue;
@@ -114,21 +117,20 @@ final class RouteTools {
 		Hit best=null;
 		double min=Double.POSITIVE_INFINITY;
 		for (int i=0;i+1<edit.points.size();i++) {
-			if (edit.end(i)) continue;
+			if (!layers.leg(i)) continue;
 			var c=elbow(edit.points,i);
 			var a=edit.points.get(i).pos();
 			for (int k=0;k<=(c==null?0:1);k++) {
 				var b=c!=null && k==0?c:edit.points.get(i+1).pos();
 				if (canvas.near(x,y,a,b) && (a.getY()==b.getY() || view==null)) {
 					int run=Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ());
-					double u=cam.px(b)-cam.px(a),v=cam.py(b)-cam.py(a);
-					double t=((x-cam.px(a))*u+(y-cam.py(a))*v)/Math.max(1,u*u+v*v);
+					double t=canvas.fraction(x,y,a,b);
 					int n=(int)Math.round(Math.min(1,Math.max(0,t))*run);
-					if (cam.blockScale() && a.getY()==b.getY()) n=cam.ground(x,y,a.getY()).getManhattanDistance(a);
+					if (cam.blockScale() && !cam.side() && a.getY()==b.getY()) n=cam.ground(x,y,a.getY()).getManhattanDistance(a);
 					if (run>0 && n<=run) {
 						BlockPos p=RouteCanvas.estimate(a,b,run,run,n);
 						double d=distance(p,x,y);
-						if (d<min && clip.contains(p) && (!onlyLevel || p.getY()==level)) {
+						if (d<min && clip.contains(p) && cam.visible(p) && (!onlyLevel || p.getY()==level)) {
 							best=new Hit(i,p,a,b,k==1,false);
 							min=d;
 						}
@@ -189,8 +191,9 @@ final class RouteTools {
 	BlockPos align(List<Point> points,BlockPos origin,BlockPos next,Axis axis) {
 		int limit=(int)Math.min(4,Math.floor(5/Math.max(.001,cam.zoom)));
 		BlockPos best=null;
-		for (var point:points) {
-			var p=point.pos();
+		for (int i=0;i<points.size();i++) {
+			if (!layers.handle(i)) continue;
+			var p=points.get(i).pos();
 			if (!clip.contains(p) || axis!=Axis.Y && p.getY()!=origin.getY()) continue;
 			if (component(p,axis)==component(origin,axis)) continue;
 			int d=Math.abs(component(p,axis)-component(next,axis));
@@ -208,11 +211,35 @@ final class RouteTools {
 		if (axis==Axis.PLANE) return cam.planarOffset(dx,dy);
 		if (axis==Axis.Y) return vector(axis,(int)Math.round(-dy/cam.pixelsPerHeight()));
 		double u=cam.axisX(axis==Axis.X),v=cam.axisY(axis==Axis.X);
+		if (u*u+v*v<.0025) return BlockPos.ORIGIN;
 		int amount=(int)Math.round((dx*u+dy*v)/(cam.zoom*(u*u+v*v)));
 		return vector(axis,amount);
 	}
 
-	private record Arrow(Axis axis,double u,double v,int color) {
+	private record Basis(double u,double v,double perspective) {
+		double size() { return Math.hypot(u,v); }
+	}
+
+	private Basis projected(Axis axis,BlockPos origin) {
+		var p=origin.add(vector(axis,1));
+		double u=cam.sx(p.getX(),p.getY(),p.getZ())-cam.sx(origin.getX(),origin.getY(),origin.getZ());
+		double v=cam.sy(p.getX(),p.getY(),p.getZ())-cam.sy(origin.getX(),origin.getY(),origin.getZ());
+		return new Basis(u,v,1-cam.scaleAt(origin)/cam.scaleAt(p));
+	}
+
+	BlockPos displacement(Axis axis,double dx,double dy,BlockPos origin) {
+		if (axis==Axis.PLANE) return cam.planarOffset(origin,dx,dy);
+		if (!cam.perspective()) return displacement(axis,dx,dy);
+		var b=projected(axis,origin);
+		if (b.size()<.05*cam.scaleAt(origin)) return BlockPos.ORIGIN;
+		double pixels=(dx*b.u+dy*b.v)/(b.u*b.u+b.v*b.v);
+		// The projected length per block changes along a receding axis. Invert its homogeneous W.
+		double denominator=1+b.perspective*(pixels-1);
+		if (denominator<=.001) return BlockPos.ORIGIN;
+		return vector(axis,(int)Math.round(Math.max(-32000,Math.min(32000,pixels/denominator))));
+	}
+
+	private record Arrow(Axis axis,double u,double v,int color,boolean reverse) {
 		double distance(double x,double y) {
 			double t=Math.max(10,Math.min(36,x*u+y*v));
 			return Math.hypot(x-t*u,y-t*v);
@@ -237,24 +264,26 @@ final class RouteTools {
 
 	// Point the handles into free space. The sign affects drawing, never the drag projection.
 	private Arrow arrow(Axis axis,Node node) {
-		if (axis==Axis.Y) return new Arrow(axis,0,-1,0xff8cec81);
-		double u=cam.axisX(axis==Axis.X),v=cam.axisY(axis==Axis.X);
-		double size=Math.hypot(u,v);
-		if (Math.abs(u)<size*.35 ? v<0 : occupied(node,axis,1) && !occupied(node,axis,-1)) size=-size;
-		return new Arrow(axis,u/size,v/size,axis==Axis.X?RED:0xff78adff);
+		var b=projected(axis,node.pos);
+		double size=b.size();
+		if (size<.05*cam.scaleAt(node.pos)) return null;
+		if (axis!=Axis.Y && (Math.abs(b.u)<size*.35 ? b.v<0 : occupied(node,axis,1) && !occupied(node,axis,-1))) size=-size;
+		return new Arrow(axis,b.u/size,b.v/size,axis==Axis.Y?0xff8cec81:axis==Axis.X?RED:0xff78adff,size<0);
 	}
 
 	Node active(double x,double y) {
-		if (hover!=null && (distance(hover.pos,x,y)>44 || !clip.contains(hover.pos) ||
+		if (hover!=null && (distance(hover.pos,x,y)>44 || !clip.contains(hover.pos) || !cam.visible(hover.pos)
+				|| !layers.handle(hover.index) || layers.locked(hover.index) || hover.bend && !layers.leg(hover.index) ||
 				hover.index>=edit.points.size() || !hover.pos.equals(hover.bend?elbow(edit.points,hover.index):edit.points.get(hover.index).pos())))
 			hover=null;
 		Node near=nearest(x,y,null);
+		if (near!=null && layers.locked(near.index)) near=null;
 		// Moving across the hit margin of a nearby point must not make an arrow disappear.
 		if (near!=null && (hover==null || distance(near.pos,x,y)<3 || pickAxis(hover,x,y)==null)) hover=near;
 		if (hover!=null) return hover;
-		if (edit.selected<0 || edit.segment || edit.size()>1) return null;
+		if (edit.selected<0 || edit.segment || edit.size()>1 || !layers.handle(edit.selected) || layers.locked(edit.selected)) return null;
 		BlockPos p=edit.points.get(edit.selected).pos();
-		return clip.contains(p)?new Node(edit.selected,p,false):null;
+		return clip.contains(p) && cam.visible(p)?new Node(edit.selected,p,false):null;
 	}
 
 	Axis pickAxis(Node node,double x,double y) {
@@ -263,7 +292,9 @@ final class RouteTools {
 		Axis best=null;
 		double limit=5;
 		for (Axis a:List.of(Axis.X,Axis.Y,Axis.Z)) {
-			double d=arrow(a,node).distance(dx,dy);
+			Arrow handle=arrow(a,node);
+			if (handle==null) continue;
+			double d=handle.distance(dx,dy);
 			if (d<limit) { limit=d; best=a; }
 		}
 		return best;
@@ -273,6 +304,7 @@ final class RouteTools {
 		int x=cam.px(node.pos),y=cam.py(node.pos);
 		for (var a:List.of(Axis.X,Axis.Y,Axis.Z)) {
 			var arm=arrow(a,node);
+			if (arm==null) continue;
 			double u=arm.u,v=arm.v;
 			double tx=x+u*28,ty=y+v*28;
 			int c=selected==a?WHITE:arm.color;
@@ -280,7 +312,7 @@ final class RouteTools {
 			cam.line(e.g,x,y,tx,ty,selected==a?3:2,c);
 			for (int i=-1;i<=1;i+=2)
 				cam.line(e.g,tx,ty,tx-u*6+i*v*3,ty-v*6-i*u*3,2,c);
-			boolean reverse=a!=Axis.Y && (u*cam.axisX(a==Axis.X)+v*cam.axisY(a==Axis.X)<0);
+			boolean reverse=arm.reverse;
 			e.text((reverse?"-":"")+a.name(),(int)Math.round(x+u*35)-(reverse?6:3),(int)Math.round(y+v*35)-4,c);
 		}
 		e.g.fill(x-5,y-5,x+6,y+6,INK);
@@ -292,8 +324,10 @@ final class RouteTools {
 			cam.line(e.g,hit.from,hit.to,2.3,GOLD);
 		int x=cam.px(hit.pos),y=cam.py(hit.pos);
 		var normal=hit.normal();
-		double u=cam.axisX(normal==Axis.X),v=cam.axisY(normal==Axis.X);
+		var projection=projected(normal,hit.pos);
+		double u=projection.u,v=projection.v;
 		double length=Math.hypot(u,v);
+		if (length<.05*cam.scaleAt(hit.pos) || layers.locked(hit.leg)) return;
 		u/=length;
 		v/=length;
 		for (int side=-1;side<=1;side+=2) {

@@ -55,6 +55,47 @@ final class Orthogonal {
 		return distance > 0 ? Math.min(amount, distance - 1) : Math.max(amount, distance + 1);
 	}
 
+	/** Move complete runs from the original geometry, not one selected point at a time.
+	 * Adjacent selected corners may move past each other's original position together.
+	 * A typed distance must be honored exactly or rejected, never clamped. */
+	static List<Point> transform(List<Point> points, Set<Integer> selected, BlockPos delta) {
+		if (selected.isEmpty()) throw new IllegalArgumentException("请先选择控制点或路段");
+		var x = affected(points, selected, true);
+		var z = affected(points, selected, false);
+		var pinned = pinned(points);
+		var result = new ArrayList<>(points);
+		for (int i = 0; i < points.size(); i++) {
+			int dx = x[i] ? delta.getX() : 0;
+			int dy = selected.contains(i) ? delta.getY() : 0;
+			int dz = z[i] ? delta.getZ() : 0;
+			if (dx != 0 || dy != 0 || dz != 0)
+				result.set(i, shift(points.get(i), pinned, dx, dy, dz));
+			if (!connected(points, i - 1)) continue;
+			if (direction(points, i, true) != direction(result, i, true)
+					|| direction(points, i, false) != direction(result, i, false))
+				throw new IllegalArgumentException("将越过相邻拐点，请缩短偏移距离");
+		}
+		return List.copyOf(result);
+	}
+
+	private static boolean[] affected(List<Point> points, Set<Integer> selected, boolean x) {
+		boolean[] moved = new boolean[points.size()];
+		for (int begin = 0, end; begin < points.size(); begin = end) {
+			end = begin + 1;
+			boolean active = selected.contains(begin);
+			while (connected(points, end - 1) && direction(points, end, x) == 0) {
+				active |= selected.contains(end);
+				end++;
+			}
+			if (active) java.util.Arrays.fill(moved, begin, end, true);
+		}
+		return moved;
+	}
+
+	private static int direction(List<Point> points, int i, boolean x) {
+		return Integer.compare(coordinate(points.get(i), x), coordinate(points.get(i - 1), x));
+	}
+
 	/** Keep both control points, inserting an offset copy of the selected span between them. */
 	static List<Point> detour(List<Point> points, int first, int last, BlockPos delta) {
 		if (first < 0 || first >= last || last >= points.size()) throw new IllegalArgumentException("请选择一段直线");

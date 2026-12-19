@@ -5,6 +5,7 @@ import zongheng.modid.Model.Draft;
 import zongheng.modid.Model.Point;
 
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 
 /** Mutable client edit session. History stores whole immutable drafts, including leg presets. */
@@ -42,6 +43,13 @@ final class RouteDraft {
 		select(points.size()-1,false);
 	}
 
+	/** Publish a checked tool preview without replacing this session's history. */
+	void applyPreview(RouteDraft preview) {
+		load(preview.snapshot());
+		select(preview.selected,preview.segment);
+		group.addAll(preview.group);
+	}
+
 	boolean changed(Draft previous) {
 		if (previous.equals(snapshot())) return false;
 		redo.clear();
@@ -51,9 +59,16 @@ final class RouteDraft {
 	}
 
 	boolean restore(boolean forward) {
+		return restore(forward,(current,next)->{});
+	}
+
+	boolean restore(boolean forward,BiConsumer<Draft,Draft> validate) {
 		var from=forward?redo:undo;
 		if (from.isEmpty()) return false;
-		(forward?undo:redo).push(snapshot());
+		var current=snapshot();
+		// A layer lock applied after an edit must not consume the pending history entry.
+		validate.accept(current,from.peek());
+		(forward?undo:redo).push(current);
 		load(from.pop());
 		return true;
 	}
@@ -270,7 +285,7 @@ final class RouteDraft {
 		return new Copy(gauge,List.copyOf(slice),List.copyOf(presets),Map.copyOf(junctions));
 	}
 
-	private static boolean along(BlockPos p, Point start, Point end) {
+	static boolean along(BlockPos p, Point start, Point end) {
 		var a=start.pos();
 		var b=end.pos();
 		if (p.getX()<Math.min(a.getX(),b.getX()) || p.getX()>Math.max(a.getX(),b.getX()) ||
@@ -442,8 +457,13 @@ final class RouteDraft {
 	// Compare the entire proposed arm with both parts of each legacy elbow. A
 	// single point of contact is allowed. Retracing even part of a track is not.
 	private void checkArm(BlockPos from,BlockPos to) {
+		checkArm(from,to,-1);
+	}
+
+	private void checkArm(BlockPos from,BlockPos to,int skip) {
 		boolean x=from.getX()!=to.getX();
 		for (int i=0;i+1<points.size();i++) {
+			if (i==skip) continue;
 			Point a=points.get(i),b=points.get(i+1);
 			if (b.branchStart()) continue;
 			BlockPos turn=RouteCanvas.bend(a,b,false);
@@ -452,6 +472,23 @@ final class RouteDraft {
 				throw new IllegalArgumentException("站区必须保持直线");
 			if (overlap(from,to,a.pos(),turn,x) || overlap(from,to,turn,b.pos(),x))
 				throw new IllegalArgumentException("此方向已有线路，请换方向或切换折线顺序");
+		}
+	}
+
+	/** Check only edited legs so unrelated pre-existing issues don't block a repair. */
+	void checkGeometry(List<Point> before) {
+		for (int i=0;i+1<points.size();i++) {
+			Point a=points.get(i),b=points.get(i+1);
+			if (b.branchStart() || i+1<before.size() && a.equals(before.get(i)) && b.equals(before.get(i+1))) continue;
+			if (sameColumn(a.pos(),b.pos())) throw new IllegalArgumentException("控制点重合或垂直，请留出坡道距离");
+			BlockPos bend=RouteCanvas.bend(a,b,false);
+			if (!a.pos().equals(bend)) checkArm(a.pos(),bend,i);
+			checkArm(bend,b.pos(),i);
+			for (Point p:List.of(a,b)) if (p.station()) {
+				int directions=arms(points,p.pos());
+				if ((directions&3)!=0 && (directions&12)!=0 || names.containsKey(p.pos().asLong()))
+					throw new IllegalArgumentException("站区必须保持直线且不能与路口重叠");
+			}
 		}
 	}
 
