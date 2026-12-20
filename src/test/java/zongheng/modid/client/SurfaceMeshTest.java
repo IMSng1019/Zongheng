@@ -53,7 +53,14 @@ class SurfaceMeshTest {
 		cam.zoom=5;
 		assertTrue(SurfaceMesh.detailed(cam,clip));
 		cam.orbit=true;
+		cam.zoom=2.5;
 		assertTrue(SurfaceMesh.detailed(cam,clip));
+		assertEquals(1,cam.surfaceStride());
+		cam.projection(true);
+		assertTrue(SurfaceMesh.detailed(cam,clip));
+		cam.zoom=2.4;
+		assertFalse(SurfaceMesh.detailed(cam,clip));
+		cam.zoom=2.5;
 		clip.cutAt(60);
 		assertFalse(SurfaceMesh.detailed(cam,clip));
 	}

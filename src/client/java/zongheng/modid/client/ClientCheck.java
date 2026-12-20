@@ -42,6 +42,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 	private zongheng.modid.server.ClientCheckAtp strict;
 	private final ClientCheckWorkshop workshop=new ClientCheckWorkshop();
 	private ClientCheckShortcuts shortcuts;
+	private ClientCheckProjection projection;
 	private Draft baseline,changed;
 
 	ClientCheck(Function<MinecraftClient,Editor> open) {
@@ -85,6 +86,13 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				}
 				case 2 -> {
 					if (editor.lastReply()==null) return;
+					if (Boolean.parseBoolean(System.getenv("ZONGHENG_PROJECTION_CHECK"))) {
+						projection=new ClientCheckProjection(mc.player.getBlockPos());
+						editor.applyDraft(projection.route());
+						editor.send(PREVIEW);
+						step=250;
+						return;
+					}
 					if (shortcuts==null) {
 						checkPen(mc.player.getBlockPos().up(2));
 						step=210;
@@ -316,6 +324,49 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				}
 				case 201 -> {
 					if (mc.currentScreen instanceof ClientCheckRender bench && bench.finished()) passed(mc);
+				}
+				case 250 -> {
+					if (editor.scene==null || editor.lastReply()==null) return;
+					projection.checkPlan(editor.lastReply().view());
+					var cam=(MapCamera)field("cam");
+					cam.orbit=true;
+					cam.zoom=2.5;
+					cam.focus(projection.bend.south(20));
+					wait=20;
+					step++;
+				}
+				case 251 -> {
+					screenshot(mc,"projection-panel");
+					var server=mc.getServer();
+					var id=mc.player.getUuid();
+					fixture=server.submit(()->{
+						if (!world.equals(server.getSaveProperties().getLevelName())) throw new IllegalStateException("test world changed");
+						projection.build(server.getPlayerManager().getPlayer(id));
+					});
+					editor.projection=true;
+					editor.close();
+					wait=25;
+					step++;
+				}
+				case 252 -> {
+					if (!fixture.isDone()) return;
+					fixture.join();
+					projection.check(mc,editor.scene,false);
+					((Clip)field("clip")).max[0]=projection.rail.getX()+1;
+					var server=mc.getServer();
+					fixture=server.submit(()->{
+						if (!world.equals(server.getSaveProperties().getLevelName())) throw new IllegalStateException("test world changed");
+						server.getOverworld().setBlockState(projection.rail,Blocks.AIR.getDefaultState());
+						server.getOverworld().setBlockState(projection.rail.down(),Blocks.AIR.getDefaultState());
+					});
+					step++;
+					wait=12;
+				}
+				case 253 -> {
+					if (!fixture.isDone()) return;
+					fixture.join();
+					projection.check(mc,editor.scene,true);
+					passed(mc);
 				}
 				case 4 -> {
 					editor.projection=true;

@@ -357,7 +357,7 @@ final class MapCamera {
 	}
 
 	boolean blockScale() {
-		return zoom >= 5;
+		return zoom >= (orbit ? 2.5 : 5);
 	}
 
 	int facingX() { return (int)Math.signum(sa*cb); }

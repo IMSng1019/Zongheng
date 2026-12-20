@@ -18,6 +18,32 @@ import java.nio.file.Path;
 import java.util.*;
 
 public class RailGameTests implements FabricGameTest {
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=100)
+	public void surveyCoversOuterBridgeCorners(TestContext test) {
+		var world=test.getWorld();
+		var bend=test.getAbsolutePos(BlockPos.ORIGIN).withY(280);
+		var owner=SurvivalGameTests.player(world,"Surveyor",true,bend);
+		for (int dx:new int[]{-1,1}) for (int dz:new int[]{-1,1}) {
+			var from=new Point(bend.east(40*dx),false,true,"");
+			var to=new Point(bend.south(40*dz),false,true,"");
+			var via=new Point(bend,false,true,"");
+			for (var points:List.of(List.of(from,to),List.of(from,via,to))) {
+				var project=new Project();
+				project.dimension=world.getRegistryKey().getValue().toString();
+				project.draft=new Draft("弯桥","default",0,points,Map.of(),Map.of());
+				var site=new Site(owner,project,new Config(),List.of());
+				site.route();
+				// Model a flat bed only where the server actually requests a column.
+				for (var p:site.columns) site.surface.put(p.withY(0).asLong(),bend.getY()-24);
+				var plan=RoutePlanner.plan(project.draft,Templates.defaults(),site::ground,20000);
+				test.assertTrue(plan.issues().stream().noneMatch(Issue::blocking),plan.issues().toString());
+				test.assertTrue(plan.cells().stream().anyMatch(c->c.source().contains("直角弯") && c.state().isOf(Blocks.RAIL)),
+						"弯桥轨道缺失 "+points);
+			}
+		}
+		test.complete();
+	}
+
 	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=300)
 	public void rideMixedGradesOverUnevenGround(TestContext test) {
 		var world = test.getWorld();

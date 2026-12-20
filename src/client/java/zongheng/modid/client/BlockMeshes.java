@@ -79,7 +79,7 @@ final class BlockMeshes implements AutoCloseable {
 	private void update(MapCamera cam,Clip clip,boolean checkFaces) {
 		// Bound both the number of submissions and the off-screen padding in partial sections.
 		// Any overflow stays on the normal immediate path, with no loss of detail.
-		int remaining=Blueprint.MODEL_LIMIT*2;
+		int remaining=Blueprint.modelLimit(cam)*2;
 		var wanted=new LinkedHashSet<Blueprint.Section>();
 		for (var section:source.activeSections()) {
 			if (wanted.size()>=64) break;

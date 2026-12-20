@@ -110,6 +110,27 @@ class BlueprintTest {
 		assertTrue(scene.collect(cam, 960, 720, clip, false, false).size() < cells.size());
 	}
 
+	@Test void orbitKeepsDenseModelsAndTheirOutlinePicksWhenZoomedOut() {
+		var cells=new java.util.ArrayList<Cell>();
+		for (int z=-33;z<=33;z++) for (int x=-33;x<=33;x++)
+			cells.add(stone(new BlockPos(x,64,z)));
+		var p=new BlockPos(0,65,0);
+		cells.add(new Cell(p,Blocks.OAK_FENCE.getDefaultState(),"护栏",false,false));
+		var scene=new Blueprint(cells);
+		var cam=new MapCamera();
+		cam.focus(p);
+		cam.align(1,1);
+		cam.finishTransition();
+		cam.layout(480,360);
+		cam.zoom=2.5;
+		var clip=new Clip();
+		assertTrue(cam.orbit);
+		assertEquals(cells.size(),scene.collect(cam,480,360,clip,false,false).size());
+		// A hit in the empty part of the fence cube must reach the floor.
+		var hits=scene.pick(cam,cam.px(p)+1,cam.py(p),clip,false,true,null);
+		assertEquals(List.of(stone(p.down())),hits);
+	}
+
 	@Test void denseSolidsCullOnlyBuriedCellsAndRespectCutawaysAndPlayback() {
 		var cells = IntStream.range(0, 18 * 18 * 18)
 			.mapToObj(i -> stone(new BlockPos(i % 18, i / 324, i / 18 % 18))).toList();

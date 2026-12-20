@@ -9,9 +9,11 @@ import net.minecraft.client.render.LightmapTextureManager;
 import net.minecraft.client.render.OverlayTexture;
 import net.minecraft.client.render.RenderLayers;
 import net.minecraft.client.render.RenderLayer;
+import net.minecraft.server.network.ChunkFilter;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.ChunkPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.EmptyBlockView;
 import zongheng.modid.Model.Plan;
 import net.minecraft.world.Heightmap;
@@ -25,9 +27,7 @@ import static zongheng.modid.client.ToolScreen.*;
 
 final class Blueprint {
 	static final int UNKNOWN = 0xff9babb6, EMPTY = 0xff7dc4fc, KEEP = 0xff96e982, AUTO = 0xffd18afd;
-	static final int MODEL_LIMIT = 4096;
 	private final List<Cell> cells;
-	private final Map<Long,List<Cell>> chunks = new HashMap<>();
 	private final View view;
 	private boolean repair;
 	static final class Section {
@@ -81,11 +81,7 @@ final class Blueprint {
 		this.view=view;
 		this.cells=cells;
 		this.repair=repair;
-		int n=0;
-		for (Cell cell : cells) {
-			chunks.computeIfAbsent(new ChunkPos(cell.pos()).toLong(), k->new ArrayList<>()).add(cell);
-			if (!repair && n++<view.info().completed()) done.add(cell.pos());
-		}
+		if (!repair) for (int i=0;i<Math.min(cells.size(),view.info().completed());i++) done.add(cells.get(i).pos());
 		index();
 		if (!repair) mark(view.plan());
 	}
@@ -319,6 +315,8 @@ final class Blueprint {
 			(view==null || !view.unknown().contains(c.pos().asLong()));
 	}
 
+	static int modelLimit(MapCamera cam) { return cam.orbit ? 8192 : 4096; }
+
 	List<Section> activeSections() { return frame.activeSections; }
 
 	List<Cell> staticModels(Section section,MapCamera cam,Clip clip) {
@@ -338,7 +336,7 @@ final class Blueprint {
 
 	List<Cell> pick(MapCamera cam,double x,double y,Clip clip,boolean clearance,boolean model,BuildPlayback preview) {
 		var frame=frames[cam.slot];
-		boolean detailed=model && cam.blockScale() && frame.solids<=MODEL_LIMIT;
+		boolean detailed=model && cam.blockScale() && frame.solids<=modelLimit(cam);
 		var query=new Pick(cam.view(clip.ceiling(),clearance),clip.key(),x,y,detailed,
 			preview!=null && preview.active()?preview.cursor():-1);
 		if (query.equals(frame.lastPick)) return frame.lastHits;
@@ -407,13 +405,13 @@ final class Blueprint {
 				if (cam.blockScale()) cam.frame(screen.g,p,p,true,RED);
 				else screen.g.drawBorder(cam.px(p)-4,cam.py(p)-4,9,9,RED);
 			}
-			if (model && cam.blockScale() && frame.solids<=MODEL_LIMIT && view!=null && !view.blocked().isEmpty()) {
+			if (model && cam.blockScale() && frame.solids<=modelLimit(cam) && view!=null && !view.blocked().isEmpty()) {
 				for (var c:frame.visible) if (view.blocked().contains(c.pos().asLong()))
 					cam.frame(screen.g,c.pos(),c.pos(),true,RED);
 			}
 		}
 		if (frame.sampled) screen.text("缩略显示 · 放大查看方块",cam.left()+7,cam.top()+26,MUTED);
-		else if (model && cam.blockScale() && frame.solids>MODEL_LIMIT) screen.text("逐格状态 · 放大查看模型",cam.left()+7,cam.top()+26,MUTED);
+		else if (model && cam.blockScale() && frame.solids>modelLimit(cam)) screen.text("逐格状态 · 放大查看模型",cam.left()+7,cam.top()+26,MUTED);
 		screen.g.getMatrices().pop();
 	}
 
@@ -425,7 +423,7 @@ final class Blueprint {
 	private void drawVisible(ToolScreen screen,MapCamera cam,boolean model,Clip clip,boolean stale,BuildPlayback preview) {
 		DrawContext g = screen.g;
 		boolean underMouse=cam.inside(screen.mx,screen.my);
-		boolean detailed = !stale && model && cam.blockScale() && frame.solids<=MODEL_LIMIT;
+		boolean detailed = !stale && model && cam.blockScale() && frame.solids<=modelLimit(cam);
 		// Cap the retained status buffer at 6 MiB (12 position/color vertices per cell).
 		if (!detailed && !frame.playing && cam.blockScale() && frame.visible.size()<=32768) {
 			screen.blockMeshes.forView(cam).status(g,this,cam,frame.last,ordered(cam),stale);
@@ -481,15 +479,16 @@ final class Blueprint {
 		if (view==null || context.consumers()==null ||
 			!context.world().getRegistryKey().getValue().toString().equals(view.info().dimension())) return;
 		if (removalUntil!=0 && System.nanoTime()>=removalUntil) return;
-		ghosts.draw(context,view,nearby(context.camera().getPos()),clearance,clip,done,repair,removalUntil!=0);
+		int distance=MinecraftClient.getInstance().options.getClampedViewDistance();
+		ghosts.draw(context,view,nearby(context.camera().getPos(),distance),clearance,clip,done,repair,removalUntil!=0);
 	}
 
-	List<List<Cell>> nearby(net.minecraft.util.math.Vec3d eye) {
-		int cx=(int)Math.floor(eye.x/16),cz=(int)Math.floor(eye.z/16);
-		List<List<Cell>> nearby=new ArrayList<>();
-		for (int x=cx-3;x<=cx+3;x++) for (int z=cz-3;z<=cz+3;z++) {
-			var group=chunks.get(ChunkPos.toLong(x,z));
-			if (group!=null) nearby.add(group);
+	List<Section> nearby(Vec3d eye,int distance) {
+		var range=ChunkFilter.cylindrical(new ChunkPos(BlockPos.ofFloored(eye)),distance);
+		List<Section> nearby=new ArrayList<>();
+		for (var section:sections.values()) {
+			var p=section.origin;
+			if (range.isWithinDistanceExcludingEdge(p.getX()>>4,p.getZ()>>4)) nearby.add(section);
 		}
 		return nearby;
 	}

@@ -186,10 +186,13 @@ final class Site implements Terrain {
 		int dx=Integer.compare(b.getX(),a.getX()), dz=Integer.compare(b.getZ(),a.getZ());
 		int length=Math.abs(a.getX()-b.getX())+Math.abs(a.getZ()-b.getZ());
 		if (length==0) return;
-		for (int n=first?-128:0;n<=length+(last?128:0);n++) {
+		// Square off the corridor at each join. Stopping both legs at the
+		// centerline leaves the outer quadrant of a bridge footing unsurveyed.
+		int margin=5;
+		for (int n=first?-128:-margin;n<=length+(last?128:margin);n++) {
 			if (n>=0 && n<=length && a.getY()==b.getY()) probes.add(a.add(dx*n,0,dz*n));
 			int y=a.getY()+(int)Math.round((b.getY()-a.getY())*Math.max(0,Math.min(1,(double)n/length)));
-			int radius=(first && Math.abs(n)<=5 || last && Math.abs(n-length)<=5)?32:5;
+			int radius=(first && Math.abs(n)<=margin || last && Math.abs(n-length)<=margin)?32:margin;
 			for (int d=-radius;d<=radius;d++) columns.add(new BlockPos(a.getX()+dx*n-dz*d,y,a.getZ()+dz*n+dx*d));
 		}
 	}

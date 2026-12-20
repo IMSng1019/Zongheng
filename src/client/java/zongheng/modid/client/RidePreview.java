@@ -188,7 +188,7 @@ final class RidePreview extends Screen {
 			RenderSystem.applyModelViewMatrix();
 			RenderSystem.setProjectionMatrix(new Matrix4f().perspective((float)Math.toRadians(72),(float)width/height,.08f,56),VertexSorter.BY_DISTANCE);
 			RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT,false);
-			for (var group:model.nearby(eye)) for (var cell:group) {
+			for (var section:model.nearby(eye,3)) for (var cell:section.cells) {
 				var p=cell.pos();
 				if (cell.state().isAir() || !p.isWithinDistance(eye,48)) continue;
 				matrices.push();
