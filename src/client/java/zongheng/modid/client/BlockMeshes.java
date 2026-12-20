@@ -14,6 +14,7 @@ import java.util.*;
 
 /** Static models use section-local coordinates. Only the camera matrix changes during a pan. */
 final class BlockMeshes implements AutoCloseable {
+	private static final long BUILD_NANOS=3_000_000;
 	private final BlockMeshes[] others=new BlockMeshes[3];
 
 	// A split view must not evict and rebake the other pane's GPU buffers every frame.
@@ -24,9 +25,18 @@ final class BlockMeshes implements AutoCloseable {
 		return others[slot];
 	}
 
-	private record Batch(List<Cell> cells,MapMesh mesh) {}
+	private static final class Batch {
+		final List<Cell> cells;
+		final MapMesh mesh=new MapMesh();
+		boolean pending;
+
+		Batch(List<Cell> cells) {
+			this.cells=cells;
+			pending=!cells.isEmpty();
+		}
+	}
 	private final Map<Blueprint.Section,Batch> meshes=new LinkedHashMap<>();
-	private final Set<Cell> baked=Collections.newSetFromMap(new IdentityHashMap<>());
+	private final Set<Cell> batched=Collections.newSetFromMap(new IdentityHashMap<>());
 	private final List<Cell> immediate=new ArrayList<>();
 	private Blueprint source;
 	private MapCamera.View camera;
@@ -66,12 +76,17 @@ final class BlockMeshes implements AutoCloseable {
 			facingZ=z;
 			perspective=cam.perspective();
 			immediate.clear();
-			for (Cell cell:visible) if (!baked.contains(cell)) immediate.add(cell);
+			for (Cell cell:visible) if (!batched.contains(cell)) immediate.add(cell);
 			immediate.sort(Comparator.comparingDouble(c->cam.depth(c.pos())));
 			camera=view;
 		}
-		MapMesh.batch(TexturedRenderLayers.getEntityCutout(),()->{
-			for (var entry:meshes.entrySet()) entry.getValue().mesh.draw(cam.transform(MapMesh.pose(g),entry.getKey().origin,false));
+		var layer=TexturedRenderLayers.getEntityCutout();
+		buildPending(layer);
+		var pose=MapMesh.pose(g);
+		var transform=new Matrix4f();
+		MapMesh.batch(layer,()->{
+			for (var entry:meshes.entrySet())
+				entry.getValue().mesh.draw(cam.transform(transform.set(pose),entry.getKey().origin,false));
 		});
 		return immediate;
 	}
@@ -80,17 +95,18 @@ final class BlockMeshes implements AutoCloseable {
 		// Bound both the number of submissions and the off-screen padding in partial sections.
 		// Any overflow stays on the normal immediate path, with no loss of detail.
 		int remaining=Blueprint.modelLimit(cam)*2;
+		int limit=cam.orbit?64*cam.detailDistance:64;
 		var wanted=new LinkedHashSet<Blueprint.Section>();
 		for (var section:source.activeSections()) {
-			if (wanted.size()>=64) break;
-			if (section.cells.size()>remaining) continue;
+			if (wanted.size()>=limit) break;
+			if (section.solids>remaining) continue;
 			wanted.add(section);
-			remaining-=section.cells.size();
+			remaining-=section.solids;
 		}
 		meshes.entrySet().removeIf(entry->{
 			if (wanted.contains(entry.getKey())) return false;
 			entry.getValue().mesh.close();
-			for (var cell:entry.getValue().cells) baked.remove(cell);
+			for (var cell:entry.getValue().cells) batched.remove(cell);
 			return true;
 		});
 		for (var section:wanted) {
@@ -99,22 +115,36 @@ final class BlockMeshes implements AutoCloseable {
 			var cells=source.staticModels(section,cam,clip);
 			// Crossing a quadrant or moving a slice only changes some sections.
 			if (previous!=null && previous.cells.equals(cells)) continue;
-			if (previous!=null) for (var cell:previous.cells) baked.remove(cell);
-			var mesh=previous==null?new MapMesh():previous.mesh;
-			var origin=section.origin;
+			if (previous!=null) {
+				for (var cell:previous.cells) batched.remove(cell);
+				previous.mesh.close();
+			}
+			batched.addAll(cells);
+			meshes.put(section,new Batch(cells));
+		}
+	}
+
+	// Reserve pending cells immediately. Replaying their models every frame while waiting
+	// for an upload would defeat the budget when zooming out across many sections.
+	private void buildPending(RenderLayer layer) {
+		long start=System.nanoTime();
+		for (var entry:meshes.entrySet()) {
+			var batch=entry.getValue();
+			if (!batch.pending) continue;
+			var origin=entry.getKey().origin;
 			var matrices=new MatrixStack();
 			var manager=MinecraftClient.getInstance().getBlockRenderManager();
-			mesh.build(TexturedRenderLayers.getEntityCutout(),out->{
-				for (var cell:cells) {
+			batch.mesh.build(layer,out->{
+				for (var cell:batch.cells) {
 					var p=cell.pos();
 					matrices.loadIdentity();
 					matrices.translate(p.getX()-origin.getX(),p.getY()-origin.getY(),p.getZ()-origin.getZ());
-					manager.renderBlockAsEntity(cell.state(),matrices,layer->out,
+					manager.renderBlockAsEntity(cell.state(),matrices,ignored->out,
 						LightmapTextureManager.MAX_LIGHT_COORDINATE,OverlayTexture.DEFAULT_UV);
 				}
 			});
-			baked.addAll(cells);
-			meshes.put(section,new Batch(cells,mesh));
+			batch.pending=false;
+			if (System.nanoTime()-start>=BUILD_NANOS) break;
 		}
 	}
 
@@ -132,7 +162,7 @@ final class BlockMeshes implements AutoCloseable {
 		for (var batch:meshes.values()) batch.mesh.close();
 		meshes.clear();
 		immediate.clear();
-		baked.clear();
+		batched.clear();
 		camera=null;
 		source=null;
 	}

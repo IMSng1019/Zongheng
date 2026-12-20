@@ -23,6 +23,7 @@ import zongheng.modid.Wire;
 import zongheng.modid.Zongheng;
 
 public final class ZonghengClient implements ClientModInitializer {
+	static final GhostRenderer PROJECTION=new GhostRenderer();
 	static KeyBinding shortcut;
 	private static final ShortcutPress PRESS = new ShortcutPress();
 	private Editor editor;
@@ -33,6 +34,7 @@ public final class ZonghengClient implements ClientModInitializer {
 		ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(new SimpleSynchronousResourceReloadListener() {
 			@Override public Identifier getFabricId() { return Zongheng.id("planner_meshes"); }
 			@Override public void reload(ResourceManager manager) {
+				PROJECTION.close();
 				if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) {
 					screen.blockMeshes.close();
 					screen.surfaceModels.close();
@@ -61,6 +63,7 @@ public final class ZonghengClient implements ClientModInitializer {
 				if (editor != null && client.getNetworkHandler() == network) editor.receive(reply);
 			})));
 		ClientPlayConnectionEvents.DISCONNECT.register((handler,client) -> {
+			PROJECTION.close();
 			if (editor!=null) editor.flush();
 			editor = null;
 			inbox = new Wire.Inbox();
@@ -84,10 +87,12 @@ public final class ZonghengClient implements ClientModInitializer {
 		});
 		WorldRenderEvents.AFTER_ENTITIES.register(context -> {
 			if (editor != null && editor.projection) editor.project(context);
+			else PROJECTION.close();
 		});
 	}
 
 	private static void invalidateTerrain(ChunkPos chunk) {
+		PROJECTION.invalidate(chunk);
 		if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) {
 			screen.invalidateTerrain(chunk);
 			screen.surfaceModels.invalidate(chunk.getCenterX(),chunk.getCenterZ(),9);
@@ -95,6 +100,7 @@ public final class ZonghengClient implements ClientModInitializer {
 	}
 
 	public static void surfaceChanged(BlockPos pos) {
+		PROJECTION.invalidate(pos);
 		if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen)
 			screen.surfaceModels.invalidate(pos.getX(),pos.getZ(),1);
 	}

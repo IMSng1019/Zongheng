@@ -13,11 +13,13 @@ import java.util.Collection;
 
 final class MapCamera {
 	static final int SURFACE_RADIUS=192;
+	static final int DEFAULT_DETAIL=3, MAX_DETAIL=8;
 	private static final double UP=Math.PI/2;
 	private static final double MIN_ZOOM=.000001;
 	private static final double NEAR=.04;
 	private static final long TRANSITION_NANOS=150_000_000L;
 	double x, y, z, zoom = 3;
+	int detailDistance=DEFAULT_DETAIL;
 	boolean orbit, perspective;
 	private boolean projected;
 	private double focal=256;
@@ -67,10 +69,10 @@ final class MapCamera {
 
 	// Immutable key for visibility and depth sorting. Panning or changing layer invalidates the cache.
 	record View(double x, double y, double z, double zoom, double sa, double ca, double sb,
-			boolean orbit,boolean perspective,int left,int top,int w,int h,int clip,boolean clearance) {}
+			boolean orbit,boolean perspective,int left,int top,int w,int h,int clip,boolean clearance,int detailDistance) {}
 
 	View view(int clip, boolean clearance) {
-		return new View(x,y,z,zoom,sa,ca,sb,orbit,perspective(),left,top,w,h,clip,clearance);
+		return new View(x,y,z,zoom,sa,ca,sb,orbit,perspective(),left,top,w,h,clip,clearance,detailDistance);
 	}
 
 	View view(int clip) {
@@ -358,6 +360,11 @@ final class MapCamera {
 
 	boolean blockScale() {
 		return zoom >= (orbit ? 2.5 : 5);
+	}
+
+	// Distant models remain visible without forcing a subpixel editing grid or changing snap tolerances.
+	boolean modelScale() {
+		return orbit ? zoom>=2.5/detailDistance : blockScale();
 	}
 
 	int facingX() { return (int)Math.signum(sa*cb); }

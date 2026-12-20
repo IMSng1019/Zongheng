@@ -33,6 +33,7 @@ final class Blueprint {
 	static final class Section {
 		final BlockPos origin;
 		final List<Cell> cells=new ArrayList<>();
+		int solids;
 		private final BitSet opaque=new BitSet();
 
 		Section(BlockPos origin) { this.origin=origin; }
@@ -56,7 +57,7 @@ final class Blueprint {
 		final List<Section> activeSections=new ArrayList<>();
 		final Map<BlockPos,Integer> counts=new HashMap<>();
 		final List<Cell> visible=new ArrayList<>();
-		boolean sampled,playing,sorted;
+		boolean sampled,playing,sorted,model;
 		int solids;
 		MapCamera.View last;
 		Clip.Range lastRange;
@@ -96,6 +97,7 @@ final class Blueprint {
 			var origin=new BlockPos(p.getX()&~15,p.getY()&~15,p.getZ()&~15);
 			var section=sections.computeIfAbsent(origin,Section::new);
 			section.cells.add(c);
+			if (!c.state().isAir()) section.solids++;
 			if (c.state().isOpaqueFullCube(EmptyBlockView.INSTANCE,p)
 					&& (view==null || !view.unknown().contains(p.asLong()))) section.opaque.set(Section.index(p));
 		}
@@ -237,14 +239,15 @@ final class Blueprint {
 	}
 
 	List<Cell> collect(MapCamera cam,int width,int height,Clip clip,boolean clearance,boolean playback) {
-		prepare(cam,width,height,clip,clearance,playback);
+		prepare(cam,width,height,clip,clearance,playback,true);
 		return ordered(cam);
 	}
 
-	private void prepare(MapCamera cam,int width,int height,Clip clip,boolean clearance,boolean playback) {
+	private void prepare(MapCamera cam,int width,int height,Clip clip,boolean clearance,boolean playback,boolean model) {
 		frame=frames[cam.slot];
 		var key=cam.view(clip.ceiling(),clearance);
-		if (key.equals(frame.last) && clip.key().equals(frame.lastRange) && frame.playing==playback) return;
+		if (key.equals(frame.last) && clip.key().equals(frame.lastRange) && frame.playing==playback && frame.model==model) return;
+		frame.model=model;
 		frame.playing=playback;
 		frame.lastPick=null;
 		frame.last=key;
@@ -254,7 +257,7 @@ final class Blueprint {
 		frame.activeSections.clear();
 		frame.counts.clear();
 		// Future placements must not hide blocks in earlier frames of the construction preview.
-		boolean cull=cam.blockScale() && !frame.playing;
+		boolean cull=(cam.blockScale() || model && cam.modelScale()) && !frame.playing;
 		var scratch=new BlockPos.Mutable();
 		for (var section:sections.values()) {
 			if (!clip.intersects(section.origin) || !cam.section(section.origin,cam.left()+width*.5,cam.top()+height*.5,width*.5,height*.5)) continue;
@@ -271,7 +274,7 @@ final class Blueprint {
 			}
 			if (frame.solids>before) frame.activeSections.add(section);
 		}
-		frame.sampled=!cam.blockScale() && frame.visible.size()>6800;
+		frame.sampled=!cam.blockScale() && !(model && showModels(cam)) && frame.visible.size()>6800;
 		frame.sorted=frame.sampled;
 		if (frame.sampled) {
 			int grid=Math.max(2,(int)Math.ceil(Math.sqrt((long)width*height/5800.0)));
@@ -315,7 +318,11 @@ final class Blueprint {
 			(view==null || !view.unknown().contains(c.pos().asLong()));
 	}
 
-	static int modelLimit(MapCamera cam) { return cam.orbit ? 8192 : 4096; }
+	static int modelLimit(MapCamera cam) { return cam.orbit ? 8192*cam.detailDistance : 4096; }
+
+	private boolean showModels(MapCamera cam) {
+		return cam.modelScale() && frames[cam.slot].solids<=modelLimit(cam);
+	}
 
 	List<Section> activeSections() { return frame.activeSections; }
 
@@ -336,7 +343,7 @@ final class Blueprint {
 
 	List<Cell> pick(MapCamera cam,double x,double y,Clip clip,boolean clearance,boolean model,BuildPlayback preview) {
 		var frame=frames[cam.slot];
-		boolean detailed=model && cam.blockScale() && frame.solids<=modelLimit(cam);
+		boolean detailed=model && showModels(cam);
 		var query=new Pick(cam.view(clip.ceiling(),clearance),clip.key(),x,y,detailed,
 			preview!=null && preview.active()?preview.cursor():-1);
 		if (query.equals(frame.lastPick)) return frame.lastHits;
@@ -382,14 +389,14 @@ final class Blueprint {
 
 	@SuppressWarnings("deprecation")
 	void render(ToolScreen screen,MapCamera cam,boolean model,Clip clip,boolean clearance,boolean stale,BuildPlayback preview) {
-		prepare(cam,cam.width(),cam.height(),clip,clearance,preview!=null && preview.active());
+		prepare(cam,cam.width(),cam.height(),clip,clearance,preview!=null && preview.active(),model && !stale);
 		hover=null;
 		screen.g.getMatrices().push();
 		if (cam.perspective()) screen.g.getMatrices().translate(0,0,2);
 		screen.g.draw(()->drawVisible(screen,cam,model,clip,stale,preview));
 		screen.g.getMatrices().pop();
 		if (stale) return;
-		if (cam.blockScale() && cam.inside(screen.mx,screen.my) && !screen.modal()) {
+		if ((cam.blockScale() || model && showModels(cam)) && cam.inside(screen.mx,screen.my) && !screen.modal()) {
 			var hits=pick(cam,screen.mx,screen.my,clip,clearance,model,preview);
 			if (!hits.isEmpty()) hover=hits.get(0);
 		}
@@ -405,7 +412,7 @@ final class Blueprint {
 				if (cam.blockScale()) cam.frame(screen.g,p,p,true,RED);
 				else screen.g.drawBorder(cam.px(p)-4,cam.py(p)-4,9,9,RED);
 			}
-			if (model && cam.blockScale() && frame.solids<=modelLimit(cam) && view!=null && !view.blocked().isEmpty()) {
+			if (model && showModels(cam) && view!=null && !view.blocked().isEmpty()) {
 				for (var c:frame.visible) if (view.blocked().contains(c.pos().asLong()))
 					cam.frame(screen.g,c.pos(),c.pos(),true,RED);
 			}
@@ -423,7 +430,7 @@ final class Blueprint {
 	private void drawVisible(ToolScreen screen,MapCamera cam,boolean model,Clip clip,boolean stale,BuildPlayback preview) {
 		DrawContext g = screen.g;
 		boolean underMouse=cam.inside(screen.mx,screen.my);
-		boolean detailed = !stale && model && cam.blockScale() && frame.solids<=modelLimit(cam);
+		boolean detailed = !stale && model && showModels(cam);
 		// Cap the retained status buffer at 6 MiB (12 position/color vertices per cell).
 		if (!detailed && !frame.playing && cam.blockScale() && frame.visible.size()<=32768) {
 			screen.blockMeshes.forView(cam).status(g,this,cam,frame.last,ordered(cam),stale);
@@ -435,7 +442,7 @@ final class Blueprint {
 		for (Cell cell : immediate) {
 			if (preview!=null && !preview.includes(cell)) continue;
 			BlockPos p = cell.pos();
-			if (underMouse && !cam.blockScale()) {
+			if (underMouse && !cam.blockScale() && !detailed) {
 				double r=Math.max(2,cam.scaleAt(p)*.61);
 				if (Math.abs(cam.px(p)-screen.mx)<r && Math.abs(cam.py(p)-screen.my)<r) hover=cell;
 			}
@@ -472,24 +479,33 @@ final class Blueprint {
 		return top<world.getBottomY()?null:top;
 	}
 
-	private final GhostRenderer ghosts=new GhostRenderer();
 	long removalUntil;
 
 	void project(WorldRenderContext context,boolean clearance,Clip clip) {
-		if (view==null || context.consumers()==null ||
-			!context.world().getRegistryKey().getValue().toString().equals(view.info().dimension())) return;
-		if (removalUntil!=0 && System.nanoTime()>=removalUntil) return;
+		if (view==null || context.consumers()==null || removalUntil!=0 && System.nanoTime()>=removalUntil
+				|| !context.world().getRegistryKey().getValue().toString().equals(view.info().dimension())) {
+			ZonghengClient.PROJECTION.close();
+			return;
+		}
 		int distance=MinecraftClient.getInstance().options.getClampedViewDistance();
-		ghosts.draw(context,view,nearby(context.camera().getPos(),distance),clearance,clip,done,repair,removalUntil!=0);
+		ZonghengClient.PROJECTION.draw(context,view,nearby(context.camera().getPos(),distance),clearance,clip,done,repair,removalUntil!=0);
 	}
 
+	private ChunkPos lastCenter;
+	private int lastDistance;
+	private List<Section> lastNearby;
+
 	List<Section> nearby(Vec3d eye,int distance) {
-		var range=ChunkFilter.cylindrical(new ChunkPos(BlockPos.ofFloored(eye)),distance);
+		var center=new ChunkPos(BlockPos.ofFloored(eye));
+		if (center.equals(lastCenter) && distance==lastDistance) return lastNearby;
+		var range=ChunkFilter.cylindrical(center,distance);
 		List<Section> nearby=new ArrayList<>();
 		for (var section:sections.values()) {
 			var p=section.origin;
 			if (range.isWithinDistanceExcludingEdge(p.getX()>>4,p.getZ()>>4)) nearby.add(section);
 		}
-		return nearby;
+		lastCenter=center;
+		lastDistance=distance;
+		return lastNearby=List.copyOf(nearby);
 	}
 }

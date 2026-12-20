@@ -818,6 +818,7 @@ final class Editor extends ToolScreen {
 	void project(net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext context) {
 		if (projectionState() == ProjectionState.VISIBLE)
 			(repairScene==null?scene:repairScene).project(context,layers.clearance,clip);
+		else ZonghengClient.PROJECTION.close();
 	}
 
 	void compare(Compare mode) {
@@ -982,7 +983,7 @@ final class Editor extends ToolScreen {
 			return caption;
 		}
 		if (!cam.inside(mx,my) || modal() || chart.contains(mx,my)) return dimension;
-		if (cam.blockScale() && shown!=null && shown.hover!=null)
+		if (cam.modelScale() && shown!=null && shown.hover!=null)
 			return "方块 "+shown.hover.pos().toShortString()+" · "+shown.hover.state().getBlock().getName().getString();
 		var p=workPoint(mx,my);
 		if (p==null) return "工作面与视线平行 · 切换工作面或旋转";
@@ -1138,12 +1139,21 @@ final class Editor extends ToolScreen {
 		if (!active.history.go(cam,forward)) toast("没有更多视角记录");
 	}
 
+	int detailDistance() { return cam.detailDistance; }
+
+	void cycleDetailDistance(ToolScreen screen) {
+		int next=cam.detailDistance==MapCamera.MAX_DETAIL?MapCamera.DEFAULT_DETAIL:cam.detailDistance+1;
+		for (var pane:panes) pane.camera.detailDistance=next;
+		screen.toast("3D 精细距离 "+next+"× · 点击循环 3–8 倍 · 保存工作区可记住设置");
+	}
+
 	private void saveWorkspace() {
 		var path=backups.workspace();
 		if (path==null) { toast("当前世界无法保存本地布局"); return; }
 		panes.forEach(p->p.camera.finishTransition());
 		var workspace=new Workspace(quad?4:split?2:1,cam.slot,ratio,rows,panes.stream().map(p->p.camera.snapshot()).toList(),
-			panes.stream().map(p->p.plane).toList(),syncPivot,syncFocus,crosshair,beginner,keyMap,stacked,clickFocus,stats,adaptive);
+			panes.stream().map(p->p.plane).toList(),syncPivot,syncFocus,crosshair,beginner,keyMap,stacked,clickFocus,stats,adaptive,
+			cam.detailDistance);
 		try {
 			LocalDrafts.writeFile(path,workspace);
 			toast("本机布局已保存 · 进入本维度自动恢复");
@@ -1157,6 +1167,7 @@ final class Editor extends ToolScreen {
 			layers.leaveLocal();
 			for (var pane:panes) {
 				pane.camera.restore(ws.cameras().get(pane.camera.slot));
+				pane.camera.detailDistance=ws.detailDistance();
 				pane.plane=ws.planes().get(pane.camera.slot);
 				pane.history.clear();
 			}
@@ -1381,6 +1392,7 @@ final class Editor extends ToolScreen {
 			button(6+2*b,HEADER+4,b,"投影",projection,() -> projection=!projection);
 			button(7+3*b,HEADER+4,b,detailed ? "模型" : "状态",detailed,() -> detailed=!detailed);
 			button(8+4*b,HEADER+4,b,"逐格",cam.blockScale(),this::zoomToBlock);
+			if (cam.orbit) button(8+4*b,HEADER+24,b,"精细"+cam.detailDistance+"×",detailed && cam.modelScale(),()->cycleDetailDistance(this));
 			if (compare!=Compare.CURRENT) button(4,HEADER+24,68,"返回当前版",true,()->compare(Compare.CURRENT));
 			else if (localMode) button(4,HEADER+24,68,"返回全线",true,this::clearWindow);
 			else if (playback.active()) button(4,HEADER+24,68,"结束预演",true,playback::stop);
@@ -1861,6 +1873,7 @@ final class Editor extends ToolScreen {
 		pair(quad?"退出四视图":"四视图",this::toggleQuad,maximized?"恢复布局":"最大化",this::maximize);
 		pair(stacked?"左右双窗":"上下双窗",this::stackViews,clickFocus?"单击激活":"悬停激活",()->clickFocus=!clickFocus);
 		pair(detailed?"方块模型":"状态颜色",()->detailed=!detailed,projection?"关闭投影":"开启投影",()->projection=!projection);
+		row("3D 精细距离 · "+cam.detailDistance+"×",()->cycleDetailDistance(this));
 		pair("聚焦选中 .",this::focusSelection,"书签 1–9",()->panel(Panel.BOOKMARKS));
 		pair("沿线路看",()->along(false),"侧面看",()->along(true));
 		pair("俯看 +Y",()->align(1,1),"仰看 −Y",()->align(1,-1));

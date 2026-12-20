@@ -192,6 +192,7 @@ final class Workshop extends ToolScreen {
 		hint="左拖旋转 · 右拖平移 · 滚轮缩放 · 单击选块，Shift 单击标记另一个角";
 		text(shorten("模板工坊 · "+name,mapW-58),52,8,WHITE);
 		button(mapW+4,3,sideW-9,"返回规划图",false,this::close);
+		cam.detailDistance=parent.detailDistance();
 		cam.layout(mapW,mapH);
 		g.enableScissor(0, HEADER, mapW,height-FOOT);
 		if (scene!=null && fit) {
@@ -237,6 +238,7 @@ final class Workshop extends ToolScreen {
 		button(5,HEADER+4,42,"全景",false,() -> { fit=true; clip.reset(); });
 		button(49,HEADER+4,42,models?"模型":"状态",models,() -> models=!models);
 		button(93,HEADER+4,48,"净空",clearance,() -> clearance=!clearance);
+		button(143,HEADER+4,48,"精细"+cam.detailDistance+"×",models && cam.modelScale(),()->parent.cycleDetailDistance(this));
 		beginRows(HEADER);
 		if (busy) label(trialTitle==null?"正在识别样板…":"正在试拼…",TEAL);
 		if (uploading) label("正在上传，暂时锁定校正",GOLD);

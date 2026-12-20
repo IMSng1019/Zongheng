@@ -10,25 +10,30 @@ import java.util.Arrays;
 
 /** Development-only render submission benchmark. Does not include buffer swap or wait for the GPU. */
 final class ClientCheckRender extends ToolScreen {
-	private enum Mode { STATIC, PAN, ROTATE, STATUS }
+	private enum Mode { STATIC, PAN, ROTATE, STATUS, FAR, FAR_ROTATE }
 	private static final int WARMUP=40, SAMPLES=120;
 	private final long[] surface=new long[SAMPLES], scene=new long[SAMPLES];
 	private final MapCamera cam=new MapCamera();
 	private final Clip clip=new Clip();
-	private final Blueprint plan;
+	private final Blueprint near,far;
 	// Keep section boundaries independent of the randomized player spawn.
 	private final BlockPos center=new BlockPos(-1,-60,-1);
 	private int mode, frame;
 
 	ClientCheckRender() {
 		super("纵横 · 逐格渲染测试");
+		near=platform(28);
+		far=platform(68);
+	}
+
+	private Blueprint platform(int radius) {
 		var cells=new ArrayList<Cell>();
-		for (int z=-28;z<28;z++) for (int x=-28;x<28;x++) {
+		for (int z=-radius;z<radius;z++) for (int x=-radius;x<radius;x++) {
 			var p=center.add(x,0,z);
 			cells.add(new Cell(p,Blocks.STONE.getDefaultState(),"路基",false,false));
 			if (x%4==0) cells.add(new Cell(p.up(),Blocks.RAIL.getDefaultState(),"铁轨",false,false));
 		}
-		plan=new Blueprint(cells);
+		return new Blueprint(cells);
 	}
 
 	boolean finished() { return mode==Mode.values().length; }
@@ -36,12 +41,13 @@ final class ClientCheckRender extends ToolScreen {
 	@Override void draw() {
 		if (finished()) return;
 		Mode current=Mode.values()[mode];
+		var plan=current==Mode.FAR || current==Mode.FAR_ROTATE?far:near;
 		cam.focus(center);
 		cam.orbit=true;
-		cam.zoom=5;
+		cam.zoom=plan==far?2.5/3:5;
 		cam.layout(mapW,mapH);
 		if (current==Mode.PAN) cam.pan(40*Math.sin(frame*.04),0);
-		if (current==Mode.ROTATE) cam.rotate(2,0);
+		if (current==Mode.ROTATE || current==Mode.FAR_ROTATE) cam.rotate(2,0);
 		mx=mapW/2;
 		my=HEADER+mapH/2;
 		g.enableScissor(0,HEADER,mapW,HEADER+mapH);

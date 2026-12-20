@@ -47,6 +47,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 
 	ClientCheck(Function<MinecraftClient,Editor> open) {
 		this.open=open;
+		if (Boolean.parseBoolean(System.getenv("ZONGHENG_PROJECTION_CHECK"))) ClientCheckProjection.startTimer();
 	}
 
 	@Override
@@ -337,6 +338,23 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				}
 				case 251 -> {
 					screenshot(mc,"projection-panel");
+					var cam=(MapCamera)field("cam");
+					cam.zoom=.75;
+					if (cam.modelScale()) throw new IllegalStateException("3 倍精细距离阈值错误");
+					int width=Math.min(47,(editor.mapW-12)/5);
+					editor.mouseClicked(8+4*width+width/2,ToolScreen.HEADER+32,0);
+					if (!cam.modelScale() || cam.detailDistance!=4) throw new IllegalStateException("精细距离按钮未生效");
+					invoke("saveWorkspace");
+					cam.detailDistance=3;
+					var restore=Editor.class.getDeclaredMethod("restoreWorkspace",boolean.class);
+					restore.setAccessible(true);
+					restore.invoke(editor,true);
+					if (cam.detailDistance!=4) throw new IllegalStateException("未恢复精细距离");
+					wait=20;
+					step=255;
+				}
+				case 255 -> {
+					screenshot(mc,"projection-far");
 					var server=mc.getServer();
 					var id=mc.player.getUuid();
 					fixture=server.submit(()->{
@@ -346,26 +364,47 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 					editor.projection=true;
 					editor.close();
 					wait=25;
-					step++;
+					step=252;
 				}
 				case 252 -> {
-					if (!fixture.isDone()) return;
+					if (!fixture.isDone() || !projection.measured()) return;
 					fixture.join();
-					projection.check(mc,editor.scene,false);
-					((Clip)field("clip")).max[0]=projection.rail.getX()+1;
+					projection.check(mc,false);
 					var server=mc.getServer();
 					fixture=server.submit(()->{
 						if (!world.equals(server.getSaveProperties().getLevelName())) throw new IllegalStateException("test world changed");
 						server.getOverworld().setBlockState(projection.rail,Blocks.AIR.getDefaultState());
 						server.getOverworld().setBlockState(projection.rail.down(),Blocks.AIR.getDefaultState());
 					});
-					step++;
+					step=254;
 					wait=12;
 				}
-				case 253 -> {
+				case 254 -> {
 					if (!fixture.isDone()) return;
 					fixture.join();
-					projection.check(mc,editor.scene,true);
+					projection.checkCleared();
+					var server=mc.getServer();
+					var id=mc.player.getUuid();
+					fixture=server.submit(()->projection.move(server.getPlayerManager().getPlayer(id),32));
+					step=256;
+					wait=12;
+				}
+				case 256 -> {
+					if (!fixture.isDone()) return;
+					fixture.join();
+					projection.checkMoved(mc);
+					((Clip)field("clip")).max[0]=projection.rail.getX()+1;
+					step=257;
+					wait=12;
+				}
+				case 257 -> {
+					projection.check(mc,true);
+					editor.projection=false;
+					step=253;
+					wait=4;
+				}
+				case 253 -> {
+					projection.checkClosed();
 					passed(mc);
 				}
 				case 4 -> {

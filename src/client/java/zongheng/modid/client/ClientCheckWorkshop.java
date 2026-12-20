@@ -37,9 +37,11 @@ final class ClientCheckWorkshop {
 				screen.mouseReleased(x+30,y+10,0);
 				if (prior.equals(camera.view(Integer.MAX_VALUE)) || screen.selectedBlock()!=null)
 					throw new IllegalStateException("工坊旋转未生效或拖动误选");
+				click(166,ToolScreen.HEADER+12);
 			}
 			case 2 -> {
 				var camera = screen.camera();
+				if (camera.detailDistance!=4) throw new IllegalStateException("工坊精细距离没有切换到 4 倍");
 				BlockPos log = new BlockPos(1,0,6);
 				click(camera.px(log),camera.py(log));
 				if (screen.selectedBlock()==null) throw new IllegalStateException("单击未选中方块");

@@ -7,8 +7,11 @@ import java.nio.file.*;
 
 record Workspace(int count,int active,double ratio,double rows,List<MapCamera.State> cameras,List<WorkPlane> planes,
 		boolean syncPivot,boolean syncFocus,boolean crosshair,boolean beginner,Map<Integer,Integer> keys,
-		boolean stacked,boolean clickFocus,boolean stats,boolean adaptive) {
+		boolean stacked,boolean clickFocus,boolean stats,boolean adaptive,int detailDistance) {
 	Workspace {
+		// Older layouts have no distance setting.
+		if (detailDistance<MapCamera.DEFAULT_DETAIL || detailDistance>MapCamera.MAX_DETAIL)
+			detailDistance=MapCamera.DEFAULT_DETAIL;
 		if (count!=1 && count!=2 && count!=4 || active<0 || active>=count || cameras.size()!=4 || planes.size()!=4
 			|| !Double.isFinite(ratio) || !Double.isFinite(rows)) throw new IllegalArgumentException("布局无效");
 		cameras=List.copyOf(cameras);

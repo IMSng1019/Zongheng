@@ -58,7 +58,12 @@ class SurfaceMeshTest {
 		assertEquals(1,cam.surfaceStride());
 		cam.projection(true);
 		assertTrue(SurfaceMesh.detailed(cam,clip));
-		cam.zoom=2.4;
+		cam.zoom=2.5/3;
+		assertTrue(SurfaceMesh.detailed(cam,clip));
+		// At subpixel scales, keep navigation and the grid usable at overview precision.
+		assertFalse(cam.blockScale());
+		assertTrue(cam.gridStep()>1);
+		cam.zoom=Math.nextDown(2.5/3);
 		assertFalse(SurfaceMesh.detailed(cam,clip));
 		cam.zoom=2.5;
 		clip.cutAt(60);

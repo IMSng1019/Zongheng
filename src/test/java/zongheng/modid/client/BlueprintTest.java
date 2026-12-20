@@ -131,6 +131,36 @@ class BlueprintTest {
 		assertEquals(List.of(stone(p.down())),hits);
 	}
 
+	@Test void threeTimesFartherStillShowsDenseModelsAndPicksThroughFenceGaps() {
+		var cells=new java.util.ArrayList<Cell>();
+		for (int z=-75;z<=75;z++) for (int x=-75;x<=75;x++)
+			cells.add(stone(new BlockPos(x,64,z)));
+		var p=new BlockPos(0,65,0);
+		cells.add(new Cell(p,Blocks.OAK_FENCE.getDefaultState(),"护栏",false,false));
+		var scene=new Blueprint(cells);
+		var cam=new MapCamera();
+		cam.focus(p);
+		cam.align(1,1);
+		cam.finishTransition();
+		cam.layout(480,360);
+		cam.zoom=2.5/3;
+		var clip=new Clip();
+		for (boolean perspective:new boolean[]{false,true}) {
+			cam.projection(perspective);
+			assertEquals(cells.size(),scene.collect(cam,480,360,clip,false,false).size());
+			var hits=scene.pick(cam,cam.px(p)+cam.zoom*.4,cam.py(p),clip,false,true,null);
+			assertEquals(List.of(stone(p.down())),hits);
+		}
+		cam.zoom=2.5/8;
+		assertTrue(scene.collect(cam,480,360,clip,false,false).size()<cells.size());
+		cam.detailDistance=8;
+		assertEquals(cells.size(),scene.collect(cam,480,360,clip,false,false).size());
+		assertEquals(65536,Blueprint.modelLimit(cam));
+		cam.orbit=false;
+		assertEquals(4096,Blueprint.modelLimit(cam));
+		assertFalse(cam.modelScale());
+	}
+
 	@Test void denseSolidsCullOnlyBuriedCellsAndRespectCutawaysAndPlayback() {
 		var cells = IntStream.range(0, 18 * 18 * 18)
 			.mapToObj(i -> stone(new BlockPos(i % 18, i / 324, i / 18 % 18))).toList();

@@ -1,6 +1,7 @@
 package zongheng.modid.client;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.systems.VertexSorter;
 import net.minecraft.client.gl.VertexBuffer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.render.BufferBuilder;
@@ -10,16 +11,23 @@ import org.joml.Matrix4f;
 
 import java.util.function.Consumer;
 
-/** Owned by the open screen. Build only between flushed GUI batches, on the render thread. */
+/** Section-local vertex data. Build and release on the render thread. */
 final class MapMesh implements AutoCloseable {
 	private VertexBuffer buffer;
+	private BufferBuilder.TransparentSortingData sorting;
 
 	boolean empty() { return buffer==null; }
 
 	int build(RenderLayer layer,Consumer<BufferBuilder> emit) {
+		return build(layer,null,emit);
+	}
+
+	int build(RenderLayer layer,VertexSorter sorter,Consumer<BufferBuilder> emit) {
 		var builder=Tessellator.getInstance().getBuffer();
 		builder.begin(layer.getDrawMode(),layer.getVertexFormat());
 		emit.accept(builder);
+		if (sorter!=null && !builder.isBatchEmpty()) builder.setSorter(sorter);
+		sorting=sorter==null?null:builder.getSortingData();
 		var data=builder.endNullable();
 		if (data==null) {
 			close();
@@ -27,13 +35,27 @@ final class MapMesh implements AutoCloseable {
 		}
 		int bytes=data.getParameters().getVertexBufferSize();
 		if (buffer==null) buffer=new VertexBuffer(VertexBuffer.Usage.STATIC);
+		upload(data);
+		return bytes;
+	}
+
+	// Reuse the translucent quad centers. Moving the eye changes only the index order.
+	void resort(RenderLayer layer,VertexSorter sorter) {
+		if (sorting==null) return;
+		var builder=Tessellator.getInstance().getBuffer();
+		builder.begin(layer.getDrawMode(),layer.getVertexFormat());
+		builder.beginSortedIndexBuffer(sorting);
+		builder.setSorter(sorter);
+		upload(builder.end());
+	}
+
+	private void upload(BufferBuilder.BuiltBuffer data) {
 		buffer.bind();
 		try {
 			buffer.upload(data);
 		} finally {
 			VertexBuffer.unbind();
 		}
-		return bytes;
 	}
 
 	static Matrix4f pose(DrawContext g) {
@@ -59,5 +81,6 @@ final class MapMesh implements AutoCloseable {
 	@Override public void close() {
 		if (buffer!=null) buffer.close();
 		buffer=null;
+		sorting=null;
 	}
 }

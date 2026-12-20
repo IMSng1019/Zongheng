@@ -7,7 +7,6 @@ import net.minecraft.block.Blocks;
 import net.minecraft.client.render.BufferBuilder;
 import net.minecraft.client.render.VertexFormat;
 import net.minecraft.client.render.VertexFormats;
-import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.state.property.Properties;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
@@ -56,6 +55,15 @@ class GhostRendererTest {
 		for (int width:new int[]{0,5,7}) checkRoute(true,width);
 	}
 
+	@Test void movingInsideAChunkReusesTheProjectionRangeUntilViewDistanceChanges() {
+		var scene=new Blueprint(route(false,0));
+		var eye=new Vec3d(-78,68,1);
+		var sections=scene.nearby(eye,8);
+		assertSame(sections,scene.nearby(new Vec3d(-65,100,15),8));
+		assertNotSame(sections,scene.nearby(eye,2));
+		assertNotSame(scene.nearby(eye,8),scene.nearby(new Vec3d(-64,68,15),8));
+	}
+
 	private static void checkRoute(boolean junction,int width) {
 		var view=route(junction,width);
 		var plan=view.plan();
@@ -92,14 +100,32 @@ class GhostRendererTest {
 		var at=new BlockPos(-1,64,15);
 		var buffer=new BufferBuilder(1024);
 		buffer.begin(VertexFormat.DrawMode.QUADS,VertexFormats.POSITION_COLOR);
-		GhostRenderer.highlight(new MatrixStack(),buffer,new Vec3d(3,68,18),LongSet.of(at.asLong(),at.east().asLong()));
+		var conflicts=LongSet.of(at.asLong(),at.east().asLong());
+		var eye=new BlockPos(3,68,18);
+		GhostRenderer.highlight(buffer,eye,LongSet.of(at.asLong()),conflicts);
+		GhostRenderer.highlight(buffer,eye,LongSet.of(at.east().asLong()),conflicts);
 		var data=buffer.end();
 		try {
-			// From above and southeast, only two tops, two south faces and one east face are visible.
-			assertEquals(5*4,data.getParameters().vertexCount());
+			// Cache ten exterior faces. The two touching faces must be absent at every angle.
+			assertEquals(10*4,data.getParameters().vertexCount());
+			var vertices=data.getVertexBuffer();
+			int stride=VertexFormats.POSITION_COLOR.getVertexSizeByte();
+			int facing=0;
+			for (int i=0;i<10;i++) {
+				var a=position(vertices,4*i*stride);
+				var b=position(vertices,(4*i+1)*stride);
+				var c=position(vertices,(4*i+2)*stride);
+				if (b.subtract(a).crossProduct(c.subtract(a)).dotProduct(a)<0) facing++;
+			}
+			// From above and southeast, back-face culling leaves two tops, two south faces and one east face.
+			assertEquals(5,facing);
 		} finally {
 			data.release();
 			buffer.close();
 		}
+	}
+
+	private static Vec3d position(java.nio.ByteBuffer vertices,int index) {
+		return new Vec3d(vertices.getFloat(index),vertices.getFloat(index+4),vertices.getFloat(index+8));
 	}
 }

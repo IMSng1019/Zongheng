@@ -13,7 +13,7 @@ import net.minecraft.world.chunk.WorldChunk;
 /** A small margin allows camera motion without resampling all loaded columns each frame. */
 final class SurfaceMesh implements AutoCloseable {
 	static boolean detailed(MapCamera cam,Clip clip) {
-		return cam.blockScale() && !clip.cutaway();
+		return cam.modelScale() && !clip.cutaway();
 	}
 
 	record Area(int x,int z,int rx,int rz,int stride,int ceiling) {
