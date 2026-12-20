@@ -26,6 +26,8 @@ final class ClientCheckShortcuts {
 	private final KeyBinding key;
 	private final InputUtil.Key original;
 	private Blueprint preview;
+	private java.util.concurrent.CompletableFuture<String> approval;
+	private volatile boolean reviewed;
 	private int tick;
 
 	private static boolean supportsAdvancedActions() {
@@ -148,6 +150,37 @@ final class ClientCheckShortcuts {
 			}
 			case 60 -> {
 				if (mc.currentScreen != editor || !editor.projection) throw new IllegalStateException("规划图或投影状态异常");
+				if (!advanced || !AreasHintApi.supports("EXTERNAL_APPROVALS")) return true;
+				var reviewer=mc.player.getUuid();
+				approval=mc.getServer().submit(()->{
+					var form=new areahint.api.v1.ExternalApproval("check.2",java.util.UUID.randomUUID(),"Builder",
+						"minecraft:overworld","纵横工程 · 南湖支线 v2","铁路 · 120, 72, 45 → 120, 72, 125 · 2 个控制点 · 820 格（含净空）"
+							+" · 预算 486 件。请在纵横工程页核对完整路线和用料。");
+					return AreasHintApi.server().registerApproval(FabricLoader.getInstance().getModContainer("zongheng").orElseThrow(),
+						form,(id,status,note,done)->{
+							reviewed=reviewer.equals(id) && status==areahint.api.v1.ApprovalStatus.APPROVED;
+							done.accept(reviewed);
+						}).requestId();
+				});
+			}
+			case 70 -> {
+				var panel=Class.forName("areahint.approval.ApprovalClientManager");
+				panel.getMethod("openList",Screen.class).invoke(null,editor);
+			}
+			case 78 -> {
+				if (!approval.isDone() || !mc.currentScreen.getClass().getSimpleName().equals("ApprovalListScreen"))
+					throw new IllegalStateException("未在域名审批列表显示联动申请");
+				var panel=Class.forName("areahint.approval.ApprovalClientManager");
+				panel.getMethod("openRequest",String.class,Screen.class).invoke(null,approval.join(),mc.currentScreen);
+			}
+			case 83 -> {
+				screenshot(mc,"areas-approval");
+				if (mc.currentScreen.shouldPause()) throw new IllegalStateException("审批面板暂停了集成服的异步复核");
+				click(mc.currentScreen,"approval.ui.approve");
+			}
+			case 105 -> {
+				if (!reviewed || !mc.currentScreen.getClass().getSimpleName().equals("ApprovalListScreen"))
+					throw new IllegalStateException("域名审批结果未送达");
 				return true;
 			}
 		}

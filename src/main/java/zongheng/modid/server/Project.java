@@ -55,6 +55,8 @@ final class Project {
 	Set<Long> pending = new HashSet<>();
 	// A prepared batch has reserved inventory, but only confirmed placements are charged.
 	Set<Long> prepared = new LinkedHashSet<>();
+	// Payment for the last batch, including a pending hopper fill. Never grants permission for new work.
+	boolean freeBatch;
 	long sequence;
 	Map<String,String> registered = new HashMap<>();
 	Map<String,String> pendingRegistration = new HashMap<>();

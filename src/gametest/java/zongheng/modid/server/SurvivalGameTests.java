@@ -137,8 +137,13 @@ public class SurvivalGameTests implements FabricGameTest {
 	}
 
 	static ServerPlayerEntity player(ServerWorld world,String name,boolean op,BlockPos pos) {
+		return player(world,name,op,pos,()->false);
+	}
+
+	static ServerPlayerEntity player(ServerWorld world,String name,boolean op,BlockPos pos,java.util.function.BooleanSupplier creative) {
 		var p=new ServerPlayerEntity(world.getServer(),world,new GameProfile(UUID.randomUUID(),name),SyncedClientOptions.createDefault()) {
 			@Override protected int getPermissionLevel() { return op?2:0; }
+			@Override public boolean isCreative() { return creative.getAsBoolean(); }
 		};
 		p.setChunkFilter(ChunkFilter.cylindrical(new ChunkPos(pos),10));
 		return p;
@@ -148,7 +153,7 @@ public class SurvivalGameTests implements FabricGameTest {
 	public void approvalAndRefund(TestContext test) {
 		var world=test.getWorld();
 		var start=test.getAbsolutePos(new BlockPos(2,1,1)).withY(210);
-		var owner=player(world,"Builder",false,start);
+		var owner=player(world,"Builder",false,start,()->true);
 		var op=player(world,"Reviewer",true,start);
 		var guest=player(world,"Partner",false,start);
 		var store=new Store(Path.of("survival-checks",UUID.randomUUID().toString()));
@@ -220,5 +225,101 @@ public class SurvivalGameTests implements FabricGameTest {
 		}
 		var scenario=new Scenario();
 		test.runAtEveryTick(scenario::run);
+	}
+
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=480,batchId="creative")
+	public void creativeOperatorBuildsWithoutDeposits(TestContext test) {
+		var world=test.getWorld();
+		var start=test.getAbsolutePos(new BlockPos(2,1,1)).withY(243);
+		boolean[] creative={false};
+		var owner=player(world,"FreeBuild",true,start,()->creative[0]);
+		var donor=UUID.randomUUID();
+		var store=new Store(Path.of("creative-build",UUID.randomUUID().toString()));
+		var config=new Config();
+		config.blocksPerTick=8;
+		var works=new Works(world.getServer(),config,store,id->owner);
+		for (int z=-2;z<12;z++) for (int x=-5;x<=5;x++)
+			world.setBlockState(start.add(x,-2,z),Blocks.STONE.getDefaultState());
+		var draft=new Draft("免耗材","default",5,List.of(new Point(start,false,true,""),
+			new Point(start.south(8),false,true,"")),Map.of(),Map.of());
+		works.receive(owner,new Request(Action.SUBMIT,"",0,draft,"",null,null));
+		class Scenario {
+			int step;
+			void run() {
+				works.tick();
+				var p=store.data.projects.values().stream().findFirst().orElse(null);
+				if (p==null || p.busy) return;
+				var startJob=new Request(Action.START,p.id,p.version,null,"",null,null);
+				switch (step) {
+					case 0 -> {
+						test.assertTrue(p.stage==Stage.READY && !p.need.isEmpty(),"生存 OP 未免审或预算丢失");
+						works.receive(owner,startJob);
+					}
+					case 1 -> {
+						test.assertTrue(p.stage==Stage.READY,"生存 OP 缺料开工");
+						p.ledger.give(donor,"minecraft:blue_ice",1);
+						creative[0]=true;
+						owner.getInventory().setStack(0,new ItemStack(Items.BLUE_ICE,10));
+						works.receive(owner,new Request(Action.GIVE,p.id,p.version,null,"",null,null));
+					}
+					case 2 -> {
+						test.assertTrue(owner.getInventory().count(Items.BLUE_ICE)==10,"创造 OP 被收取工程材料");
+						works.receive(owner,startJob);
+					}
+					case 3 -> {
+						test.assertTrue(p.stage==Stage.BUILDING,"创造 OP 应可直接开工 "+p.note);
+						if (p.cursor==0) return;
+						creative[0]=false;
+					}
+					case 4 -> {
+						test.assertTrue(p.stage==Stage.PAUSED,"退出创造后仍在免料施工");
+						creative[0]=true;
+						works.receive(owner,startJob);
+					}
+					case 5 -> {
+						if (p.stage==Stage.BUILDING || p.stage==Stage.BUILT) return;
+						test.assertTrue(p.stage==Stage.LOADED && world.getBlockState(start).isOf(Blocks.BLUE_ICE),"未完成免耗材施工 "+p.note);
+						works.close();
+						var saved=new Store(store.dir);
+						test.assertTrue(saved.data.projects.get(p.id).ledger.consumed().isEmpty(),"免耗材出现扣账");
+						test.assertTrue(saved.data.refunds.equals(Map.of(donor,Map.of("minecraft:blue_ice",1))),"实物未退或产生虚构退款");
+						test.complete();
+					}
+				}
+				step++;
+			}
+		}
+		test.runAtEveryTick(new Scenario()::run);
+	}
+
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=100,batchId="creative")
+	public void creativeOperatorKitsRepairsAndTags(TestContext test) {
+		var world=test.getWorld();
+		var at=test.getAbsolutePos(new BlockPos(1,1,1)).withY(231);
+		var owner=player(world,"FreeKit",true,at,()->true);
+		var store=new Store(Path.of("creative-kit",UUID.randomUUID().toString()));
+		var cfg=new Config();
+		var p=new Project();
+		p.owner=owner.getUuid();
+		p.dimension=world.getRegistryKey().getValue().toString();
+		p.stage=Stage.BUILT;
+		var filter=new Filter(at,"北门直行");
+		var cell=new Cell(at.south(),Blocks.STONE.getDefaultState(),"路基",false,false);
+		p.plan=new Plan(List.of(cell),List.of(),List.of(filter),List.of(),List.of());
+		p.cursor=p.wake=1;
+		store.data.projects.put(p.id,p);
+		store.write(p.file(),p.plan);
+		world.setBlockState(at,Blocks.HOPPER.getDefaultState(),2);
+		new Construction(cfg,store).tick(p,owner);
+		var hopper=(net.minecraft.block.entity.HopperBlockEntity)world.getBlockEntity(at);
+		test.assertTrue(hopper.count(Items.NAME_TAG)==23 && p.filled.containsKey(at.asLong()),"免料漏斗未正常装填");
+		new InventoryOps(owner,store).tag(filter.label());
+		test.assertTrue(owner.getInventory().contains(Construction.tag(filter.label(),1)),"未生成行车牌");
+		p.stage=Stage.OPEN;
+		p.faults.add(cell.pos().asLong());
+		p.repair=new Repair("repair",List.of(cell),Map.of("minecraft:stone",1),List.of(),0);
+		Maintenance.handle(p,owner,cfg,store,"fix repair");
+		test.assertTrue(world.getBlockState(cell.pos()).isOf(Blocks.STONE) && p.ledger.consumed().isEmpty(),"免料维修或装填扣账");
+		test.complete();
 	}
 }

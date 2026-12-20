@@ -668,6 +668,10 @@ final class Editor extends ToolScreen {
 			&& client.world.getWorldBorder().contains(p) && BlockPos.fromLong(p.asLong()).equals(p);
 	}
 
+	boolean freeMaterials() {
+		return op && client.player!=null && client.player.isCreative();
+	}
+
 	boolean editing() {
 		if (queued!=null || compare!=Compare.CURRENT || ProjectPanel.archived(project)) return false;
 		if (pending != null && pending.action() != PREVIEW && pending.action() != LIST) return false;
@@ -2795,7 +2799,7 @@ final class Editor extends ToolScreen {
 					client.setScreen(new Workshop(this,p.title(),Map.of(),List.of(),false));
 				});
 			} else row("检查接口与模型",() -> presetAction(DOWNLOAD,p.id(),true));
-			if (p.mine() && !p.published() && !p.pending()) pair("申请公开",() -> confirm("申请将这个版本公开？",() -> presetAction(PUBLISH,p.id(),false)),
+			if (p.mine() && !p.published() && !p.pending()) pair(op?"直接公开":"申请公开",() -> confirm(op?"免审批，确认向全服公开这个版本？":"申请将这个版本公开？",() -> presetAction(PUBLISH,p.id(),false)),
 				"归档版本",()->{
 					if (draft().presets().contains(p.id())) { toast("当前路线仍引用该版本，请先更换"); return; }
 					confirm("归档 "+p.title()+" v"+p.version()+"？可在套装库恢复",()->presetAction(SHELVE,p.id(),false));

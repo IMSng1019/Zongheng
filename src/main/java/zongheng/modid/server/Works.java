@@ -14,6 +14,7 @@ import zongheng.modid.template.*;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 
 import static zongheng.modid.Model.Stage.*;
 import static zongheng.modid.server.LibraryService.ensure;
@@ -26,6 +27,7 @@ public final class Works implements AutoCloseable {
 	private final Map<String,Project> projects;
 	private final LibraryService library;
 	private final Construction construction;
+	private final AreaHintsReviews reviews;
 	private final Queue<Job> queue=new ArrayDeque<>();
 	private final ExecutorService worker=Executors.newSingleThreadExecutor();
 	private final Outbox outbox;
@@ -60,10 +62,12 @@ public final class Works implements AutoCloseable {
 				p.recover=true;
 			}
 		}
+		reviews=AreaHintsReviews.connect(this);
 		Zongheng.LOGGER.info("纵横已加载 {} 件默认样板，{} 项工程",Templates.defaults().size(),projects.size());
 	}
 
 	@Override public void close() {
+		if (reviews!=null) reviews.close();
 		worker.shutdownNow();
 		outbox.close();
 		if (!store.broken) store.save();
@@ -161,15 +165,28 @@ public final class Works implements AutoCloseable {
 	}
 
 	public void receive(ServerPlayerEntity actor,Request request) {
-		Job job=new Job(actor,request);
-		if (!outbox.reserve(actor,job.delivery)) {
+		receive(actor,request,null);
+	}
+
+	void review(UUID reviewer,Request request,Consumer<Boolean> done) {
+		var actor=players.apply(reviewer);
+		if (actor==null || !actor.getUuid().equals(reviewer) || actor.isDisconnected() || !actor.hasPermissionLevel(2)) {
+			done.accept(false);
+			return;
+		}
+		receive(actor,request,done);
+	}
+
+	private void receive(ServerPlayerEntity actor,Request request,Consumer<Boolean> review) {
+		Job job=new Job(actor,request,review);
+		if (review==null && !outbox.reserve(actor,job.delivery)) {
 			actor.sendMessage(Text.literal("纵横 · 请求队列已满，请稍后再试"));
 			return;
 		}
 		try {
 			ensure(!store.broken,"存储异常，等待管理员处理");
 			new InventoryOps(actor,store).recover();
-			ensure(request.action()!=null && request.text()!=null && request.text().length()<=256 &&
+			ensure(request.action()!=null && request.text()!=null && request.text().length()<=(review==null?256:4000) &&
 				request.id()!=null && request.id().length()<=64,"请求参数无效");
 			int now=server.getTicks();
 			var throttle=request.action()==Action.HISTORY?lastHistory:last;
@@ -183,6 +200,7 @@ public final class Works implements AutoCloseable {
 		final ServerPlayerEntity actor;
 		final UUID user;
 		final Request r;
+		final Consumer<Boolean> review;
 		final Action action;
 		final boolean op;
 		final Outbox.Delivery delivery=new Outbox.Delivery();
@@ -200,7 +218,8 @@ public final class Works implements AutoCloseable {
 		String schemeTitle,schemeLease;
 		boolean more;
 		boolean locked,design;
-		Job(ServerPlayerEntity actor,Request request) {
+		Job(ServerPlayerEntity actor,Request request,Consumer<Boolean> review) {
+			this.review=review;
 			this.actor=actor;
 			this.world=actor.getServerWorld();
 			this.user=actor.getUuid();
@@ -216,12 +235,30 @@ public final class Works implements AutoCloseable {
 				old.note=message;
 				old.recover=false;
 			}
-			reply(message,null,null);
+			if (review!=null) {
+				unlock();
+				review.accept(false);
+				if (actor.networkHandler!=null && !actor.isDisconnected()) actor.sendMessage(Text.literal("纵横 · "+message));
+			} else reply(message,null,null);
+		}
+
+		void unlock() {
+			if (locked && old!=null) old.busy=false;
+			locked=false;
+		}
+
+		void committed(String message,Project result) {
+			if (review!=null) {
+				unlock();
+				review.accept(true);
+				return;
+			}
+			if (reviews!=null) reviews.committed(actor,r,result);
+			reply(message,result,null);
 		}
 
 		void reply(String message,Project result,Store.Upload upload) {
-			if (locked && old!=null) old.busy=false;
-			locked=false;
+			unlock();
 			if (actor.networkHandler==null) return;
 			View view=result==null?null:result.view(user,op,action==Action.DESIGN || action==Action.GIVE && !site.changed());
 			send(message,()->view,upload,null);
@@ -305,7 +342,7 @@ public final class Works implements AutoCloseable {
 				}
 				case PUBLISH,ALLOW,DENY -> {
 					library.publish(r,user,op);
-					reply("预设发布状态已更新",null,null);
+					committed("预设发布状态已更新",null);
 					return;
 				}
 			}
@@ -492,7 +529,7 @@ public final class Works implements AutoCloseable {
 			if (action==Action.CANCEL || action==Action.REJECT || action==Action.RETIRE)
 				SharedJunctions.refresh(projects.values());
 			store.save();
-			reply(message,p,null);
+			committed(message,p);
 		}
 
 		void prepare() {
@@ -675,14 +712,19 @@ public final class Works implements AutoCloseable {
 				case GIVE -> message="本次交料 "+new InventoryOps(actor,store).give(p,r.text())+" 件";
 				case START -> {
 					ensure(p.blocked.isEmpty(),"仍有障碍或已施工位置改变，请复核");
-					for (var e:p.need.entrySet()) ensure(p.ledger.missing(e.getKey(),e.getValue())==0,"缺少 "+e.getKey());
+					boolean free=InventoryOps.freeMaterials(actor);
+					if (!free) {
+						ensure(!p.recover || !p.freeBatch,"创造 OP 免耗材已失效，请确认用料后续建");
+						for (var e:p.need.entrySet()) ensure(p.ledger.missing(e.getKey(),e.getValue())==0,"缺少 "+e.getKey());
+					}
+					p.freeBatch=free;
 					p.stage=BUILDING;
 					p.waitingTicks=0;
 					p.inspection=0;
 					// A shutdown can occur immediately after inserting the pair.
 					// Give the resumed hopper circuit time to drain before inspecting.
 					if (!p.filled.isEmpty()) p.delay=80;
-					message=p.note="正在施工";
+					message=p.note=free?"正在施工 · 创造 OP 免耗材":"正在施工";
 					p.recover=false;
 				}
 				case VERIFY -> {
@@ -710,7 +752,7 @@ public final class Works implements AutoCloseable {
 					effective==Action.APPROVE || effective==Action.ACCEPT || effective==Action.VERIFY)
 				SharedJunctions.refresh(projects.values());
 			store.save();
-			reply(message,p,null);
+			committed(message,p);
 			return true;
 		}
 	}

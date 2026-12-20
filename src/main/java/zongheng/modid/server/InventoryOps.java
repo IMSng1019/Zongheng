@@ -26,6 +26,10 @@ final class InventoryOps {
 		this.store=store;
 	}
 
+	static boolean freeMaterials(ServerPlayerEntity player) {
+		return player.hasPermissionLevel(2) && player.isCreative();
+	}
+
 	private void flush() {
 		bag.markDirty();
 		player.currentScreenHandler.sendContentUpdates();
@@ -137,6 +141,8 @@ final class InventoryOps {
 	}
 
 	int give(Project p,String selection,Map<String,Integer> repair) {
+		if (player.getUuid().equals(p.owner) && freeMaterials(player))
+			throw new IllegalArgumentException("创造模式 OP 自建和维修免耗材，无需交料");
 		String[] parts=selection.strip().split("\\s+");
 		int limit=parts.length==2?Integer.parseInt(parts[1]):Integer.MAX_VALUE;
 		Map<String,Integer> given=new HashMap<>();
@@ -163,6 +169,12 @@ final class InventoryOps {
 
 	void tag(String label) {
 		var tag=Construction.tag(label,1);
+		if (freeMaterials(player)) {
+			if (room(tag)<1) throw new IllegalArgumentException("请先腾出一个背包格");
+			bag.insertStack(tag);
+			flush();
+			return;
+		}
 		for (int i=0;i<bag.main.size();i++) {
 			var stack=bag.main.get(i);
 			if (!stack.isOf(Items.NAME_TAG) || stack.hasNbt()) continue;

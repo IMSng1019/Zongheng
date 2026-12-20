@@ -206,19 +206,22 @@ public final class Construction {
 				return false;
 			}
 			var state=world.getBlockState(c.pos());
-			if (intact(world,p,c,state)) {
-				var paid=new HashMap<String,Integer>();
-				Site.cost(paid,c.state());
-				p.ledger.spend(paid);
-			}
+			if (intact(world,p,c,state)) charge(p,c);
 			it.remove();
 		}
 		return true;
 	}
 
+	static void charge(Project p,Cell c) {
+		if (p.freeBatch) return;
+		var paid=new HashMap<String,Integer>();
+		Site.cost(paid,c.state());
+		p.ledger.spend(paid);
+	}
+
 	private static void confirmKit(Project p,Filter f) {
 		if (f.label().equals(p.filled.get(f.pos().asLong()))) return;
-		p.ledger.spend(Site.KIT);
+		if (!p.freeBatch) p.ledger.spend(Site.KIT);
 		p.filled.put(f.pos().asLong(),f.label());
 	}
 
@@ -234,6 +237,9 @@ public final class Construction {
 	private void advance(Project p,ServerPlayerEntity player) {
 		if (player==null || !player.getServerWorld().getRegistryKey().getValue().toString().equals(p.dimension))
 			throw new IllegalStateException("等待发起人返回本维度后复核续建");
+		boolean free=player.getUuid().equals(p.owner) && InventoryOps.freeMaterials(player);
+		if (p.freeBatch && !free) throw new IllegalStateException("创造 OP 免耗材已失效，请复核用料后续建");
+		p.freeBatch=free;
 		ServerWorld w=player.getServerWorld();
 		List<Cell> cells=p.plan.cells();
 		int n=cells.size();
@@ -255,7 +261,7 @@ public final class Construction {
 				if (p.pending.contains(c.pos().asLong()) || !Site.replaceable(c,old)) throw new IllegalStateException("现场变化，手动复核 "+c.pos().toShortString());
 				if (!c.state().isAir()) {
 					batch.add(c);
-					Site.cost(cost,c.state());
+					if (!free) Site.cost(cost,c.state());
 				}
 			}
 			// Prepare on disk before touching the world. Commit only the successful prefix.
@@ -264,7 +270,7 @@ public final class Construction {
 				p.pending.clear();
 				return;
 			}
-			p.ledger.require(cost);
+			if (!free) p.ledger.require(cost);
 			for (var c:batch) p.prepared.add(c.pos().asLong());
 			store.progress(p);
 			try {
@@ -277,9 +283,7 @@ public final class Construction {
 					if (!Site.replaceable(c,w.getBlockState(c.pos())) ||
 							!w.setBlockState(c.pos(),c.state(),Block.NOTIFY_LISTENERS|Block.FORCE_STATE|Block.SKIP_DROPS))
 						throw new IllegalStateException("放置失败，复核坐标 "+c.pos().toShortString());
-					var paid=new HashMap<String,Integer>();
-					Site.cost(paid,c.state());
-					p.ledger.spend(paid);
+					charge(p,c);
 					p.prepared.remove(c.pos().asLong());
 				}
 				p.cursor=end;
@@ -329,7 +333,7 @@ public final class Construction {
 				continue;
 			}
 			if (!hopper.isEmpty()) throw new IllegalStateException("漏斗内有物品，未覆盖 "+f.pos().toShortString());
-			p.ledger.require(Site.KIT);
+			if (!free) p.ledger.require(Site.KIT);
 			p.filling=f;
 			store.save();
 			kit(hopper,f.label());
@@ -343,6 +347,7 @@ public final class Construction {
 		p.stage=Stage.LOADED;
 		p.note="装填完成。调试站内设备，试车确认各方向通行和回牌后验收";
 		p.ledger.settle(store.data.refunds);
+		p.need=p.ledger.consumed();
 		store.save();
 	}
 }

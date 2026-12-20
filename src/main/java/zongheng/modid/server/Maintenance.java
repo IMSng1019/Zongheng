@@ -85,13 +85,15 @@ final class Maintenance {
 			return "维修入库 "+new InventoryOps(actor,store).give(p,"",repair.cost())+" 件";
 		}
 		ensure(owner && command.equals("fix "+repair.token()),"仅发起人可确认当前维修单，请先刷新");
-		p.ledger.require(repair.cost());
+		boolean free=InventoryOps.freeMaterials(actor);
+		if (!free) p.ledger.require(repair.cost());
 		for (Cell c:repair.cells()) {
 			ensure(p.faults.contains(c.pos().asLong()) && p.index().get(c.pos().asLong())==c &&
 				manual(p,c,c.pos(),world)==null && Site.permit(cfg,world,actor,p.dimension,c.pos()),
 				"维修位置或权限已变化，请重查 "+c.pos().toShortString());
 		}
 		p.repair=null;
+		p.freeBatch=free;
 		for (var c:repair.cells()) p.prepared.add(c.pos().asLong());
 		store.progress(p);
 		try {
@@ -99,9 +101,7 @@ final class Maintenance {
 				ensure(manual(p,c,c.pos(),world)==null && Site.permit(cfg,world,actor,p.dimension,c.pos()) &&
 					world.setBlockState(c.pos(),c.state(),Block.NOTIFY_LISTENERS|Block.FORCE_STATE|Block.SKIP_DROPS),
 					"现场有变，已停止维修 "+c.pos().toShortString());
-				var paid=new HashMap<String,Integer>();
-				Site.cost(paid,c.state());
-				p.ledger.spend(paid);
+				Construction.charge(p,c);
 				p.prepared.remove(c.pos().asLong());
 				if (c.state().isOf(Blocks.POWERED_RAIL))
 					world.updateNeighbor(c.pos(),world.getBlockState(c.pos().down()).getBlock(),c.pos().down());

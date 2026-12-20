@@ -140,9 +140,10 @@ final class TeamPanel {
 		new TreeMap<>(quote.cost()).forEach((id,n)->e.label(item(id)+" × "+n+" · 库存 "+team.stock().getOrDefault(id,0),WHITE));
 		if (!quote.cells().isEmpty()) {
 			e.row("切换维修投影",()->e.repairProjection(quote.cells()));
-			boolean ready=quote.cost().entrySet().stream().allMatch(x->team.stock().getOrDefault(x.getKey(),0)>=x.getValue());
+			boolean free=p.mine() && e.freeMaterials();
+			boolean ready=free || quote.cost().entrySet().stream().allMatch(x->team.stock().getOrDefault(x.getKey(),0)>=x.getValue());
 			if (!ready) e.row("提交背包中所缺物资",()->e.confirm("仅提交本批维修所缺的普通材料？",()->e.send(REPAIR,"give "+quote.token())));
-			if (ready && p.mine()) e.row("确认维修",true,()->e.confirm("从仓库取料补建 "+quote.cells().size()+" 格？",()->e.send(REPAIR,"fix "+quote.token())));
+			if (ready && p.mine()) e.row("确认维修",true,()->e.confirm((free?"免耗材补建 ":"从仓库取料补建 ")+quote.cells().size()+" 格？",()->e.send(REPAIR,"fix "+quote.token())));
 			int first=e.pageOf("补建",quote.cells().size(),4);
 			for(var cell:quote.cells().subList(first,Math.min(first+4,quote.cells().size())))
 				e.row("补建 "+cell.pos().toShortString(),()->e.locate(cell.pos()));

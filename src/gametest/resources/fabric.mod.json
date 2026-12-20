@@ -15,6 +15,7 @@
 			"zongheng.modid.server.OperationsGameTests",
 			"zongheng.modid.server.TeamGameTests",
 			"zongheng.modid.server.WithdrawalGameTests",
+			"zongheng.modid.server.ApprovalGameTests",
 			"zongheng.modid.server.AtpGameTests"
 		]
 	},

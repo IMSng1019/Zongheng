@@ -93,7 +93,8 @@ dependencies {
 	def modMenu = "com.terraformersmc:modmenu:${project.modmenu_version}"
 	modCompileOnly(modMenu) { transitive = false }
 	if (project.hasProperty('withModMenu')) modLocalRuntime(modMenu) { transitive = false }
-	clientCompileOnly files('libs/area-hints-api-1.6.0.jar')
+	compileOnly files('libs/area-hints-api-1.7.0.jar')
+	clientCompileOnly files('libs/area-hints-api-1.7.0.jar')
 	if (project.hasProperty('areaHintsJar')) modLocalRuntime files(project.property('areaHintsJar'))
 	// Always compile the adapter. Only load ATP in development runs that request it.
 	modCompileOnly files(atp)

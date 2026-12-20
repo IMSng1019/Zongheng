@@ -125,7 +125,8 @@ final class LibraryService {
 		ensure(p!=null && !p.shelved && !p.published,"预设不存在或已公开");
 		if (r.action()==Action.PUBLISH) {
 			ensure(user.equals(p.owner),"仅作者可申请");
-			p.pending=true;
+			p.pending=!op;
+			p.published=op;
 		} else {
 			ensure(op && p.pending,"仅 OP 可审核待发布预设");
 			p.pending=false;

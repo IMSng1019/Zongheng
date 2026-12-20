@@ -67,6 +67,22 @@ class WorksTest {
 		}
 	}
 
+	@Test void onlyOperatorsPublishTheirOwnPresetsImmediately(@TempDir Path path) {
+		var store=new Store(path);
+		var library=new LibraryService(store,new Config());
+		var preset=new Store.Library();
+		preset.owner=UUID.randomUUID();
+		store.data.presets.put(preset.id,preset);
+		var request=new Request(Action.PUBLISH,preset.id,0,null,"",null,null);
+		assertThrows(IllegalArgumentException.class,()->library.publish(request,UUID.randomUUID(),true));
+		library.publish(request,preset.owner,false);
+		assertTrue(preset.pending && !preset.published);
+		library.publish(new Request(Action.DENY,preset.id,0,null,"",null,null),UUID.randomUUID(),true);
+		library.publish(request,preset.owner,true);
+		var saved=new Store(path).data.presets.get(preset.id);
+		assertTrue(saved.published && !saved.pending,"OP 发布自己的预设不应等待审批");
+	}
+
 	@Test void filtersAndCosts() {
 		var hopper=new HopperBlockEntity(BlockPos.ORIGIN,Blocks.HOPPER.getDefaultState());
 		Construction.kit(hopper,"南湖右转");
@@ -137,6 +153,25 @@ class WorksTest {
 		var second=new Store(dir);
 		assertTrue(second.data.projects.get(p.id).prepared.isEmpty());
 		assertEquals(Map.of("minecraft:stone",1),second.data.refunds.get(p.owner));
+	}
+
+	@Test void freeCheckpointSkipsOnlyItsOwnCharges(@TempDir Path path) {
+		var store=new Store(path);
+		var p=sample(store);
+		var cost=Map.of("minecraft:blue_ice",1);
+		p.ledger.give(p.owner,"minecraft:blue_ice",2);
+		store.save();
+		p.ledger.spend(cost);
+		p.freeBatch=true;
+		p.prepared.add(BlockPos.ORIGIN.asLong());
+		store.progress(p);
+		var recovered=new Store(path);
+		var restored=recovered.data.projects.get(p.id);
+		assertTrue(restored.freeBatch);
+		Construction.charge(restored,restored.plan.cells().get(0));
+		assertEquals(cost,restored.ledger.consumed());
+		restored.ledger.settle(recovered.data.refunds);
+		assertEquals(Map.of(p.owner,cost),recovered.data.refunds);
 	}
 
 	private Project sample(Store store) {

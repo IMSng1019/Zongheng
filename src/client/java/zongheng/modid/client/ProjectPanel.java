@@ -91,7 +91,7 @@ final class ProjectPanel {
 			if (project!=null && project.stage()!=Stage.DRAFT && project.stage()!=Stage.RETURNED)
 				screen.row("另存改线版本",() -> screen.confirm("保存当前改线方案？",() -> screen.send(SAVE)));
 			else screen.row("保存草稿",() -> screen.send(SAVE));
-			screen.row(op?"核准自建工程":"提交审批",true,() -> screen.confirm(screen.target()+" · 确认提交？",() -> screen.send(SUBMIT)));
+			screen.row(op?"免审批提交":"提交审批",true,() -> screen.confirm(screen.target()+" · 确认提交？",() -> screen.send(SUBMIT)));
 		}
 		if (project==null) return;
 		if (project.mine() && (project.stage()==Stage.OPEN || project.stage()==Stage.RETIRED))
@@ -131,7 +131,9 @@ final class ProjectPanel {
 				screen.row("复核清障与用料",() -> screen.send(CHECK));
 				if (owner) {
 					screen.row("邀请贡献者",() -> screen.input("在线玩家名","",v -> screen.send(INVITE,v)));
-					screen.row(s==Stage.READY?"确认开工":"复核续建",true,() -> screen.confirm(screen.target()+" · 按锁定版本施工？",() -> screen.send(START)));
+					if (screen.freeMaterials()) screen.paragraph("创造 OP 免耗材。仍需清障和复核。",TEAL);
+					screen.row(s==Stage.READY?"确认开工":"复核续建",true,() -> screen.confirm(screen.target()+
+						(screen.freeMaterials()?" · 免耗材施工？":" · 按锁定版本施工？"),() -> screen.send(START)));
 				}
 			}
 			if (s==Stage.BUILDING || s==Stage.BUILT) screen.row("暂停施工",() -> screen.send(PAUSE));
@@ -147,7 +149,7 @@ final class ProjectPanel {
 		if (view!=null && (s==Stage.OPEN || s==Stage.LOADED)) {
 			Set<String> labels=new LinkedHashSet<>();
 			for (Filter f:view.plan().filters()) labels.add(f.label());
-			if (!labels.isEmpty()) screen.label("一张普通命名牌换一张",GOLD);
+			if (!labels.isEmpty()) screen.label(screen.freeMaterials()?"创造 OP 免费制作行车牌":"一张普通命名牌换一张",GOLD);
 			for (String label:labels) screen.row("制作 "+label,() -> screen.send(TAG,label));
 		}
 	}
@@ -178,9 +180,11 @@ final class ProjectPanel {
 			screen.paragraph("规划路线后查看材料预算。审批生效后，发起人和受邀玩家可分批交料。",MUTED);
 			return;
 		}
-		boolean canGive=compare==Compare.CURRENT && !dirty && project!=null && (project.mine() || project.invited())
+		boolean free=screen.freeMaterials() && (project==null || project.mine());
+		boolean canGive=!free && compare==Compare.CURRENT && !dirty && project!=null && (project.mine() || project.invited())
 			&& (project.stage()==Stage.READY || project.stage()==Stage.PAUSED);
 		screen.label(canGive?"复核清单":"工程用料",TEAL);
+		if (free) screen.paragraph("创造 OP 免耗材，以下为预算。已交余料按原贡献者退回。",TEAL);
 		extensionRows(view);
 		if (canGive) {
 			screen.row("提交背包所有欠料",true,() -> screen.confirm(screen.target()+" · 按缺口提交背包物资？",() -> screen.send(GIVE)));
@@ -195,7 +199,7 @@ final class ProjectPanel {
 			String s=item(id)+" × "+n;
 			if (canGive && lack>0) screen.row(s,() -> screen.input(screen.target()+" · 交付 "+item(id)+" ≤ "+lack,""+lack,v -> screen.send(GIVE,id+" "+Integer.parseInt(v))));
 			else screen.label(s,lack==0?Blueprint.KEEP:WHITE);
-			screen.label("已交 "+given+" · 缺 "+lack,MUTED);
+			screen.label("已交 "+given+(free?" · 免交":" · 缺 "+lack),MUTED);
 			screen.label("本人 "+view.mine().getOrDefault(id,0)+(view.previous().isEmpty()?"":" · 差额 "+(delta>0?"+":"")+delta),GOLD);
 		}
 	}

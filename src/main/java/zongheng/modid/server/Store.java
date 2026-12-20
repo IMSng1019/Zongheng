@@ -171,11 +171,11 @@ final class Store {
 		}
 	}
 
-	private record Progress(long sequence, int cursor, Map<String,Integer> consumed, Set<Long> prepared) {}
+	private record Progress(long sequence, int cursor, Map<String,Integer> consumed, Set<Long> prepared, boolean freeBatch) {}
 
 	/** Compact write-ahead checkpoint. Full saves include its sequence and supersede older checkpoints. */
 	void progress(Project p) {
-		write(p.file()+".work",new Progress(++p.sequence,p.cursor,p.ledger.consumed(),p.prepared));
+		write(p.file()+".work",new Progress(++p.sequence,p.cursor,p.ledger.consumed(),p.prepared,p.freeBatch));
 	}
 
 	private void restoreProgress(Project p) {
@@ -192,6 +192,7 @@ final class Store {
 		delta.values().removeIf(n->n==0);
 		p.ledger.spend(delta);
 		p.prepared=new LinkedHashSet<>(journal.prepared());
+		p.freeBatch=journal.freeBatch();
 		p.cursor=journal.cursor();
 		p.sequence=journal.sequence();
 	}
