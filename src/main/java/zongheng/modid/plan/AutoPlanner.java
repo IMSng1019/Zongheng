@@ -359,7 +359,7 @@ public final class AutoPlanner {
 					continue;
 				}
 				int span = Math.min(stride,run-n);
-				if (draft.width()==0 && center.getY()-ground>=10) extra += span * 24;
+				if (draft.width()==0 && center.getY()-ground>2) extra += span * Math.min(64, 8 + center.getY()-ground);
 				for (int side = -radius; side <= radius; side++) {
 					var pos = center.add(-mz*side,0,mx*side);
 					for (int h = draft.width()==0 ? -1 : 0; h <= (draft.width()==0 ? 2 : 3); h++) {

@@ -45,10 +45,10 @@ public final class RoutePlanner {
 	private record Leg(BlockPos a, BlockPos b, Direction dir, int run, String preset, int strand) {}
 
 	boolean bridgeAt(BlockPos p) {
-		int ground = out.ground(p);
-		// Short elevated overpasses must not acquire a full-depth pier
-		// through the lower road just because the top surface is low.
-		return width == 0 && ground != Terrain.UNKNOWN && p.getY() - ground >= 10;
+		if (width != 0) return false;
+		int ground = out.bed(p);
+		// A rail occupies Y and the roadbed Y-1. Check for air below that bed.
+		return ground != Terrain.UNKNOWN && ground < p.getY() - 2;
 	}
 
 	private RoutePlanner(Draft draft, Map<String,List<Template>> templates, Terrain terrain, int maxCells, List<String> segments) {
@@ -190,11 +190,8 @@ public final class RoutePlanner {
 		return group.isEmpty() ? null : group.get(0);
 	}
 
-	void bridge(Piece piece, BlockPos origin, BlockRotation rotation) {
-		var previous = out.section;
-		out.section = Layout.Section.BRIDGE;
-		spans.computeIfAbsent(piece, Bridge::new).place(out, origin, rotation);
-		out.section = previous;
+	Bridge bridge(Piece piece) {
+		return spans.computeIfAbsent(piece, Bridge::new);
 	}
 
 	Plan build() {
@@ -260,11 +257,21 @@ public final class RoutePlanner {
 			boolean rising = leg.b.getY() > leg.a.getY();
 			boolean nextRises = (!last || ring) && legs.get(last?head:i+1).b.getY() > leg.b.getY();
 			boolean previousRises = (!first || ring) && legs.get(first?tail:i-1).a.getY() < leg.a.getY();
+			// At a valley either side can count the shared interval, but only
+			// one rail can start climbing at the bottom. Give it to a 1:1 run.
+			boolean shareLow = false;
+			if (rising && start == 0 && (!first || ring) && needsValley(legs.get(first?tail:i-1))) {
+				start++;
+				shareLow = true;
+			}
 			if (start == 0 && (!first || ring) && !rising && !previousRises) start++;
-			if (end == leg.run && (nextRises || rising && (!last || ring))) end--;
+			if (end == leg.run && (nextRises && !needsValley(leg) || rising && (!last || ring))) {
+				end--;
+				shareLow |= leg.b.getY() < leg.a.getY();
+			}
 			if (leg.a.getY() != leg.b.getY()) {
 				span.slope(leg.a.offset(leg.dir, start), leg.dir, end - start + 1, leg.b.getY() - leg.a.getY(),
-						end == leg.run, start == 0);
+						end == leg.run, start == 0, shareLow);
 			} else {
 				// Cut one continuous straight template run through the closing seam.
 				// Keep the two original centre ranges for chainage and control lookup.
@@ -304,6 +311,14 @@ public final class RoutePlanner {
 		}
 		TrackSafety.inspect(out, width);
 		return out.finish();
+	}
+
+	private boolean needsValley(Leg leg) {
+		int drop = leg.a.getY() - leg.b.getY();
+		if (drop <= 0) return false;
+		int start = 0;
+		while (start < leg.run && reserved.contains(leg.a.offset(leg.dir,start))) start++;
+		return drop >= leg.run - Math.max(0,start - 1);
 	}
 
 	private void addLeg(BlockPos a, BlockPos b, String preset, int strand) {
@@ -431,7 +446,7 @@ public final class RoutePlanner {
 			}
 		}
 		if (kind == Kind.BRIDGE_CORNER) {
-			bridge(piece, origin, turn);
+			bridge(piece).place(out, origin, turn);
 			return;
 		}
 		String name = piece.source(turn, at);

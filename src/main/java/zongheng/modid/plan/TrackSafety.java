@@ -145,6 +145,13 @@ public final class TrackSafety {
 			if (!(c.state().getBlock() instanceof AbstractRailBlock)) continue;
 			var support=supportProblem(l,c);
 			if (!support.isEmpty()) l.error(c.pos(),support+" · "+c.source());
+			Direction up = uphill(c.state());
+			if (up != null) {
+				var next = at(l,c.pos().offset(up).up());
+				if (!(next.getBlock() instanceof AbstractRailBlock rail)
+						|| height(next.get(rail.getShapeProperty()),up.getOpposite(),false) != 0)
+					l.error(c.pos(), "坡轨上端未接轨，请检查坡向和控制点标高 · " + c.source());
+			}
 			if (!c.state().isOf(Blocks.POWERED_RAIL) || l.controlledRails.contains(c.pos().asLong()) || reached.contains(c.pos())) continue;
 			boolean circuit=false;
 			for (Direction d:Direction.values()) {

@@ -2,7 +2,6 @@ package zongheng.modid.plan;
 
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
-import net.minecraft.util.BlockRotation;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import zongheng.modid.template.Kind;
@@ -48,57 +47,71 @@ final class Span {
 		return false;
 	}
 
-	private boolean gap(BlockPos p) {
-		return plan.bridgeAt(p);
+	private boolean gap(BlockPos p, Direction dir) {
+		return plan.bridgeAt(p) || plan.bridgeAt(p.offset(dir.rotateYClockwise()))
+				|| plan.bridgeAt(p.offset(dir.rotateYCounterclockwise()));
 	}
 
 	void flat(BlockPos at, Direction dir, int count, boolean first, boolean last) {
-		for (int i = 0; i < count;) {
-			BlockPos start = at.offset(dir, i);
-			boolean bridge = gap(start);
-			boolean rock = tunnel(start, dir);
-			int j = i + 1;
-			while (j < count) {
-				BlockPos p = at.offset(dir, j);
-				if (gap(p) != bridge || tunnel(p, dir) != rock) break;
-				j++;
-			}
-			out.section = bridge ? Layout.Section.BRIDGE : rock ? Layout.Section.TUNNEL : Layout.Section.ROAD;
+		BlockPos[] axis = new BlockPos[count];
+		for (int i = 0; i < count; i++) axis[i] = at.offset(dir,i);
+		build(axis, dir, null, first, last);
+	}
+
+	// Classify after measuring the assembled track. A grade can enter and leave
+	// several bridges or tunnels, even when both of its endpoints are on land.
+	private void build(BlockPos[] axis, Direction dir, Grade grade, boolean first, boolean last) {
+		var sections = new Layout.Section[axis.length];
+		for (int i = 0; i < axis.length; i++) {
+			var slice = grade == null ? null : grade.slices[i];
+			boolean lined = slice != null && slice.profile().piece.t.kind() == Kind.SLOPE_TUNNEL;
+			sections[i] = lined || tunnel(axis[i],dir) ? Layout.Section.TUNNEL
+					: gap(axis[i],dir) ? Layout.Section.BRIDGE : Layout.Section.ROAD;
+		}
+		for (int i = 0; i < axis.length;) {
+			int end = i + 1;
+			while (end < axis.length && sections[i] == sections[end]) end++;
+			out.section = sections[i];
+			boolean bridge = out.section == Layout.Section.BRIDGE;
+			if (!bridge || grade != null) track(axis, dir, grade, i, end);
 			if (bridge) {
-				bridge(start, dir, j - i);
-				if (i == 0 && first) suggest(start, dir.getOpposite(), true);
-				if (j == count && last) suggest(at.offset(dir, j - 1), dir, false);
-				if (i > 0) bank(start.offset(dir, -1), dir);
-				if (j < count) bank(at.offset(dir, j), dir);
-			} else road(start, dir, j - i, rock);
+				bridge(axis, dir, i, end, grade != null);
+				if (i == 0 && first) suggest(axis[i], dir.getOpposite(), true);
+				if (end == axis.length && last) suggest(axis[end - 1], dir, false);
+				if (i > 0) bank(axis[i - 1], dir);
+				if (end < axis.length) bank(axis[end], dir);
+			}
 			out.section = Layout.Section.ROAD;
-			i = j;
+			i = end;
+		}
+	}
+
+	private void track(BlockPos[] axis, Direction dir, Grade grade, int start, int end) {
+		boolean rock = out.section == Layout.Section.TUNNEL;
+		for (int i = start; i < end;) {
+			var slice = grade == null ? null : grade.slices[i];
+			if (slice == null) {
+				int j = i + 1;
+				while (j < end && (grade == null || grade.slices[j] == null)) j++;
+				road(axis[i], dir, j - i, rock);
+				i = j;
+				continue;
+			}
+			Profile p = slice.profile();
+			String source = slice.original() == null ? p.source(axis[i],dir,slice.index(),1) : slice.original();
+			p.place(out, slice.index(), axis[i], dir, slice.original() == null, false, source);
+			if (rock && p.piece.t.kind() != Kind.SLOPE_TUNNEL) shell(axis[i], dir, p, slice.index());
+			i++;
 		}
 	}
 
 	private void bank(BlockPos p, Direction dir) {
 		out.warn(p, "接岸点 · 复核两轨下方的地面支撑");
 		for (int side : new int[]{-1, 1}) {
-			BlockPos foot = p.offset(dir.rotateYClockwise(), side);
-			int y = out.ground(foot);
-			if (y < p.getY() - 9) {
-				out.error(foot, "桥头一侧仍悬空，请前移接岸点");
-			} else {
-				out.supports.add(foot.withY(Math.min(foot.getY() - 2, y)));
-				Profile straight = profiles.get(Kind.STRAIGHT);
-				if (straight != null && y < foot.getY() - 2) {
-					BlockState block = straight.piece.blocks.get(straight.axis[0].offset(
-							straight.exit.outward().rotateYClockwise(), side).down());
-					if (block == null || block.hasBlockEntity() || !straight.piece.cuttable()) {
-						out.error(foot, "接岸基础不可安全延长，请移至平整地面");
-						continue;
-					}
-					for (int layer = y + 1; layer <= foot.getY() - 2; layer++) {
-						out.put(foot.withY(layer), StateRotation.rotate(block, Piece.turn(straight.exit.outward(), dir)),
-								straight.piece.t.name() + " · 接岸基础", true, false);
-					}
-				}
-			}
+			BlockPos contact = p.offset(dir.rotateYClockwise(), side).down(2);
+			if (out.ground(contact) < contact.getY()) {
+				out.error(contact, "桥头一侧仍悬空，请前移接岸点");
+			} else out.supports.add(contact);
 		}
 	}
 
@@ -108,11 +121,16 @@ final class Span {
 		if (shore(end, dir, first, false, bridge.length)) return;
 		if (plan.part(Kind.BRIDGE_CORNER) != null && (shore(end, dir.rotateYClockwise(), first, true, bridge.length)
 				|| shore(end, dir.rotateYCounterclockwise(), first, true, bridge.length))) return;
-		out.error(end, "沿线 128 格及两侧 32 格内未找到可靠岸线，请勘察或调整端点、高度");
+		if (out.terrain.wet(end.getX(), end.getZ()) || out.ground(end) < out.terrain.bottom()) {
+			out.error(end, "沿线 128 格及两侧 32 格内未找到可靠岸线，请勘察或调整端点、高度");
+		} else out.warn(end, "高架端点 · 保留设计标高，请复核桥下净空");
 	}
 
 	private boolean shore(BlockPos end, Direction dir, boolean first, boolean bend, int spanLength) {
-		Profile slope = profiles.get(Kind.SLOPE), ramp = profiles.get(Kind.BRIDGE_SLOPE);
+		Profile ramp = profiles.get(Kind.BRIDGE_SLOPE);
+		int pitch = alternatives.get(Kind.SLOPE).stream().filter(p -> p.piece.cuttable() && !p.steps.isEmpty())
+				.mapToInt(p -> p.pitch).min().orElse(Integer.MAX_VALUE);
+		int bed = out.bed(end);
 		for (int i = 1; i <= (bend ? 32 : 128); i++) {
 			BlockPos p = end.offset(dir, i);
 			int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
@@ -138,11 +156,10 @@ final class Span {
 				plan.suggest(end, p, first, i, bend);
 				return true;
 			}
-			if (bend) continue;
+			if (bend || min <= bed) continue;
 			int rise = min + 2 - end.getY();
 			boolean approach = ramp != null && -rise == ramp.steps.size() && i == ramp.length;
-			if (approach || slope != null && slope.piece.cuttable() && !slope.steps.isEmpty()
-					&& Math.abs(rise) * slope.pitch <= i && Math.abs(rise) < 10) {
+			if (approach || (long)Math.abs(rise) * pitch <= i) {
 				plan.suggest(end, p.up(rise), first, i, false);
 				return true;
 			}
@@ -150,46 +167,18 @@ final class Span {
 		return false;
 	}
 
-	private void bridge(BlockPos start, Direction dir, int length) {
+	private void bridge(BlockPos[] axis, Direction dir, int from, int to, boolean graded) {
+		int length = to - from;
 		Profile profile = alternatives.get(Kind.BRIDGE).stream()
 				.filter(p -> p.length <= length && (length % p.length == 0 || p.piece.cuttable()))
 				.findFirst().orElse(profiles.get(Kind.BRIDGE));
 		if (profile == null) {
-			out.error(start, invalid.getOrDefault(Kind.BRIDGE, "悬空路段缺少同套桥梁，请补充桥型"));
+			out.error(axis[from], invalid.getOrDefault(Kind.BRIDGE, "悬空路段缺少同套桥梁，请补充桥型"));
 			return;
 		}
-		int whole = length / profile.length;
-		if (whole == 0) {
-			out.error(start, "本套桥跨还差 " + (profile.length - length) + " 格，请延长跨距或选择较短桥型");
-			return;
-		}
-		BlockRotation turn = Piece.turn(profile.exit.outward(), dir);
-		for (int i = 0; i < whole; i++) {
-			BlockPos at = start.offset(dir, i * profile.length);
-			BlockPos origin = at.subtract(profile.entry.center().rotate(turn));
-			plan.bridge(profile.piece, origin, turn);
-		}
-		int remainder = length % profile.length;
-		if (remainder == 0) return;
-		if (!profile.piece.cuttable()) {
-			out.error(start, "整桥不可裁切，还差 " + (profile.length - remainder) + " 格");
-			return;
-		}
-		// Keep complete spans. Only the measured pier-free end section may
-		// repeat as an approach. Never duplicate a foundation or cut a pier.
-		int clear = 0;
-		while (clear < profile.length && clear < 3) {
-			int k = clear;
-			if (profile.slices.get(k).stream().anyMatch(e -> e.getKey().getY() < profile.axis[k].getY() - 6)) break;
-			clear++;
-		}
-		if (clear == 0 || !profile.permits(0, clear) || remainder % clear != 0 && !profile.permits(0, remainder % clear)) {
-			out.error(start, "桥头无可重复的无墩端面，须补齐完整桥跨");
-			return;
-		}
-		for (int n = 0; n < remainder; n++) {
-			BlockPos p = start.offset(dir, length - remainder + n);
-			profile.place(out, n % clear, p, dir, true, false);
+		Bridge bridge = plan.bridge(profile.piece);
+		for (int i = from; i < to; i += profile.length) {
+			bridge.span(out, profile, axis, dir, i, Math.min(profile.length, to - i), graded);
 		}
 	}
 
@@ -250,138 +239,51 @@ final class Span {
 		}
 	}
 
-	void slope(BlockPos start, Direction dir, int length, int delta, boolean lastFree, boolean firstFree) {
+	void slope(BlockPos start, Direction dir, int length, int delta, boolean lastFree, boolean firstFree, boolean shareLow) {
 		boolean up = delta > 0;
 		Direction ascending = up ? dir : dir.getOpposite();
 		int rise = Math.abs(delta);
-		BlockPos low = up ? start : start.offset(dir, length - 1).up(delta);
 		boolean cap = up ? lastFree : firstFree;
+		if (length <= 0) {
+			out.error(start, "站区、弯道或路口间未留坡道空间，请移动控制点");
+			return;
+		}
+		BlockPos low = up ? start : start.offset(dir, length - 1).up(delta);
 		BlockPos high = low.offset(ascending, length - 1).up(rise);
-		boolean bridgeEnd = gap(high) || gap(low);
-		Profile slope = alternatives.get(Kind.SLOPE).stream().filter(p -> !p.steps.isEmpty())
-				.filter(p -> p.piece.t.grade() == 0 && p.steps.size() == rise && p.length <= length ||
-						p.piece.cuttable() && p.pitch * rise <= length - (cap ? 1 : 0))
-				.min(Comparator.comparingInt((Profile p) -> bridgeEnd && p.pitch * rise == length - (cap ? 1 : 0) ? 0 : 1)
-						.thenComparingInt(p -> plan.preferred(p.piece) ? 0 : 1)
-						.thenComparingInt(p -> switch (plan.strategy) {
-							case "MINIMAL" -> p.steps.size() == rise && p.length <= length ? 0 : p.piece.blocks.size() * p.pitch / p.length;
-							case "ECONOMY" -> p.piece.materials * p.pitch / p.length;
-							case "CLEARANCE" -> slopeClearance(p, low, ascending, length, rise);
-							case "GENTLE" -> -p.pitch;
-							default -> (p.steps.size() == rise && p.length <= length ? -1000 : 0) - p.pitch;
-						})).orElse(profiles.get(Kind.SLOPE));
+		var grade = new Grade(plan, low, ascending, length, rise, cap);
 		Profile approach = profiles.get(Kind.BRIDGE_SLOPE);
-		if (approach != null && rise == approach.steps.size() && length >= approach.length && gap(high)) {
-			BlockRotation r = Piece.turn(approach.exit.outward(), ascending);
-			plan.bridge(approach.piece, low.subtract(approach.entry.center().rotate(r)), r);
-			for (int i = 0; i < approach.length; i++) {
-				BlockPos p = low.offset(ascending, i);
-				int height = approach.axis[i].getY() - approach.axis[0].getY();
-				levels.put(p.withY(start.getY()), p.up(height));
-			}
-			if (length > approach.length) {
-				BlockPos p = low.offset(ascending, approach.length).up(rise);
-				flat(p, ascending, length - approach.length, false, up ? lastFree : firstFree);
-				for (int i = approach.length; i < length; i++) {
-					BlockPos dest = low.offset(ascending, i).up(rise);
-					levels.put(dest.withY(start.getY()), dest);
+		if (approach != null && rise == approach.steps.size() && length == approach.length
+				&& !plan.fixed(Kind.SLOPE) && gap(high,ascending) && approach(approach,low,ascending)) {
+			grade.whole(approach);
+		} else {
+			Profile tube = profiles.get(Kind.SLOPE_TUNNEL);
+			if (tube != null && tube.steps.size() == rise && tube.length <= length && tube.piece.t.grade() == 0) {
+				grade.whole(tube);
+				if (Arrays.stream(grade.axis).noneMatch(p -> tunnel(p,ascending))) tube = null;
+			} else tube = null;
+			if (tube == null) {
+				var slopes = alternatives.get(Kind.SLOPE);
+				if (plan.width > 0) {
+					slopes = slopes.stream().filter(p -> p.piece.t.iceLift()).toList();
+					if (slopes.isEmpty()) {
+						out.error(start, "本套没有验证过的冰道升降结构，请保持水平");
+						return;
+					}
 				}
+				Arrays.fill(grade.slices, null);
+				if (!grade.fit(slopes, shareLow, invalid.getOrDefault(Kind.SLOPE, "本套缺少可用双线坡道"))) return;
 			}
-			return;
+			build(grade.axis, ascending, grade, false, false);
 		}
-		Profile tube = profiles.get(Kind.SLOPE_TUNNEL);
-		if (tube != null && tube.steps.size() == rise && tube.length <= length) {
-			int begin = (length - tube.length) / 2;
-			for (int i = 0; i < tube.length; i++) {
-				BlockPos p = low.offset(ascending, begin + i).up(tube.axis[i].getY() - tube.axis[0].getY());
-				if (tunnel(p, ascending)) {
-					slope = tube;
-					break;
-				}
-			}
-		}
-		if (plan.width > 0 && (slope == null || !slope.piece.t.iceLift())) {
-			out.error(start, "本套没有验证过的冰道升降结构，请保持水平");
-			return;
-		}
-		if (slope == null || slope.steps.isEmpty()) {
-			out.error(start, invalid.getOrDefault(Kind.SLOPE, "本套缺少可用双线坡道"));
-			return;
-		}
-		int pitch = slope.pitch;
-		int need = pitch * rise;
-		int available = length - (cap ? 1 : 0);
-		boolean intact = rise == slope.steps.size() && slope.length <= length && slope.piece.t.grade() == 0;
-		if (!intact && (need > available || length <= 0)) {
-			out.error(start, "高差 " + rise + " 格须 " + need + " 格坡道，还差 " + (need - available) + " 格，请移动控制点");
-			return;
-		}
-		if (!intact && !slope.piece.cuttable()) {
-			out.error(start, "坡道含整机或禁切区，请按原件 " + slope.length + " 格、高差 " + slope.steps.size() + " 格安排");
-			return;
-		}
-		int used = intact ? slope.length : need;
-		int offset = (length - used) / 2;
-		if (offset > 0) flat(low, ascending, offset, false, false);
-		int height = 0;
-		String original = intact ? slope.source(low.offset(ascending,offset),ascending,0,slope.length) : null;
-		for (int i = 0; i < used; i++) {
-			int slice;
-			if (intact) {
-				slice = i;
-				height = slope.axis[i].getY() - slope.axis[0].getY();
-			} else {
-				slice = slopeSlice(slope,i);
-			}
-			BlockPos p = low.offset(ascending, offset + i).up(height);
-			if (!intact && !slope.permits(slice, 1)) {
-				out.error(p, "坡道截面与禁切区相交，请按原件长度铺设");
-				return;
-			}
-			boolean lined = slope.piece.t.kind() == Kind.SLOPE_TUNNEL;
-			boolean needsShell = tunnel(p, ascending) && !lined;
-			if (needsShell || lined) out.section = Layout.Section.TUNNEL;
-			slope.place(out, slice, p, ascending, !intact, false, intact ? original : slope.source(p,ascending,slice,1));
-			if (needsShell) shell(p, ascending, slope, slice);
-			out.section = Layout.Section.ROAD;
-			levels.put(p.withY(start.getY()), p);
-			if (!intact && (i + 1) % pitch == 0) height++;
-		}
-		int rest = length - offset - used;
-		if (rest == 1 && gap(high) && cap) road(high, ascending, 1, false);
-		else if (rest > 0) flat(low.offset(ascending, offset + used).up(rise), ascending, rest, false, false);
-		for (int i = 0; i < length; i++) {
-			BlockPos p = low.offset(ascending, i);
-			levels.putIfAbsent(p.withY(start.getY()), i < offset ? p : p.up(rise));
-		}
-		if (gap(high) && !gap(low)) {
-			out.section = Layout.Section.BRIDGE;
-			bank(low, ascending);
-			out.section = Layout.Section.ROAD;
-		}
+		for (BlockPos p : grade.axis) levels.put(p.withY(start.getY()), p);
 	}
 
-	private int slopeClearance(Profile profile, BlockPos low, Direction dir, int length, int rise) {
-		boolean intact = profile.steps.size() == rise && profile.length <= length;
-		int size = intact ? profile.length : profile.pitch * rise;
-		int offset = (length - size) / 2;
-		long cost = 0;
-		var turn = Piece.turn(profile.exit.outward(),dir);
-		for (int i = 0; i < size; i++) {
-			int index = intact ? i : slopeSlice(profile,i);
-			int height = intact ? profile.axis[i].getY() - profile.axis[0].getY() : i / profile.pitch;
-			BlockPos p = low.offset(dir, offset+i).up(height);
-			plan.work(profile.slices.get(index).size());
-			for (var e : profile.slices.get(index))
-				cost += plan.clearance(p.add(e.getKey().subtract(profile.axis[index]).rotate(turn)));
-		}
-		return (int)Math.min(cost, Integer.MAX_VALUE);
-	}
-
-	private static int slopeSlice(Profile p, int i) {
-		int step = p.steps.get((i / p.pitch) % p.steps.size());
-		int before = p.pitch - 1 - i % p.pitch;
-		int index = step - before;
-		return before > 0 && (index < 0 || p.steps.contains(index)) ? 0 : index;
+	private boolean approach(Profile profile, BlockPos low, Direction dir) {
+		var bridge = plan.bridge(profile.piece);
+		var turn = Piece.turn(profile.exit.outward(), dir);
+		var origin = low.subtract(profile.entry.center().rotate(turn));
+		if (!plan.fixed(Kind.BRIDGE_SLOPE) && !bridge.fitsApproach(out,origin,turn)) return false;
+		bridge.place(out,origin,turn);
+		return true;
 	}
 }

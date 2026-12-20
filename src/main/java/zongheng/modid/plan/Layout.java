@@ -52,6 +52,15 @@ final class Layout {
 		return y;
 	}
 
+	/** Look beneath the roadbed, even if another deck is the highest surface. */
+	int bed(BlockPos rail) {
+		int top = ground(rail);
+		int y = rail.getY() - 2;
+		if (top <= y) return top;
+		for (; y >= terrain.bottom(); y--) if (terrain.solid(rail.withY(y))) return y;
+		return Terrain.VOID;
+	}
+
 	void put(BlockPos pos, BlockState state, String name, boolean derived, boolean pier) {
 		if (pier && terrain.blocked(pos)) error(pos, "墩位侵占保护区或已有道路，请调整桥跨");
 		if (++operations > maxCells * 4L) throw new IllegalArgumentException("结构重叠过多，请拆分路线");

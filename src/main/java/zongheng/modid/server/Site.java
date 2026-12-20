@@ -232,16 +232,19 @@ final class Site implements Terrain {
 				if (y>=floor && world.getBlockState(pos.withY(y)).isSolidBlock(world,pos.withY(y)))
 					solids.computeIfAbsent(key,k->new BitSet()).set(y-floor);
 			}
-			// Only sample actual blocks near the future passage, never export block identities.
+			// Sample the passage and, below an overhang, continue down to the
+			// first solid support. Keep the work resumable within the tick budget.
 			if (state>0) {
 				int upper=Math.min(surface.get(key), Math.min(top-1,pos.getY()+8));
-				if (level==0) level=Math.max(floor,pos.getY()-6)-floor+1;
-				while (level+floor-1<=upper) {
+				if (level==0) level=upper-floor+1;
+				while (level>0) {
 					if (budget--<=0) return false;
 					BlockPos probe=pos.withY(level+floor-1);
-					if (world.getBlockState(probe).isSolidBlock(world,probe))
+					if (world.getBlockState(probe).isSolidBlock(world,probe)) {
 						solids.computeIfAbsent(key,k->new BitSet()).set(level-1);
-					level++;
+						if (probe.getY()<=pos.getY()-6) break;
+					}
+					level--;
 				}
 			}
 			// Same columns and observed surface produce the same mark across planning strategies.

@@ -2,6 +2,7 @@ package zongheng.modid.server;
 
 import net.fabricmc.fabric.api.gametest.v1.FabricGameTest;
 import net.minecraft.block.*;
+import net.minecraft.entity.vehicle.ChestMinecartEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -10,11 +11,79 @@ import net.minecraft.util.Identifier;
 import net.minecraft.util.math.*;
 import zongheng.modid.Model.*;
 import zongheng.modid.Zongheng;
+import zongheng.modid.plan.RoutePlanner;
+import zongheng.modid.template.Templates;
 
 import java.nio.file.Path;
 import java.util.*;
 
 public class RailGameTests implements FabricGameTest {
+	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=300)
+	public void rideMixedGradesOverUnevenGround(TestContext test) {
+		var world = test.getWorld();
+		var start = test.getAbsolutePos(BlockPos.ORIGIN).west(80).withY(285);
+		var end = start.south(49).up(5);
+		var chunks = new HashSet<ChunkPos>();
+		var project = new Project();
+		project.dimension = world.getRegistryKey().getValue().toString();
+		var controls = List.of(start.north(5), start, start.south(32).up(10), end, end.south(5));
+		project.draft = new Draft("坡桥试车", "default", 0,
+				controls.stream().map(p -> new Point(p,false,true,"")).toList(), Map.of(), Map.of());
+		for (int i = -5; i <= 54; i++) {
+			int bed = i <= 0 ? 283 : i <= 13 ? 274 : i <= 26 ? 261 : i < 49 ? 270 : 288;
+			for (int x = -5; x <= 5; x++) {
+				var at = start.add(x,0,i).withY(bed);
+				var chunk = new ChunkPos(at);
+				if (project.surveyed.add(chunk.toLong()) && world.setChunkForced(chunk.x,chunk.z,true)) chunks.add(chunk);
+				world.setBlockState(at, Blocks.STONE.getDefaultState(), Block.NOTIFY_LISTENERS);
+				if (i >= 14 && i <= 26) world.setBlockState(at.withY(304), Blocks.STONE.getDefaultState(), Block.NOTIFY_LISTENERS);
+			}
+		}
+		var owner = SurvivalGameTests.player(world, "Surveyor", true, start);
+		var site = new Site(owner, project, new Config(), List.of());
+		site.route();
+		test.assertTrue(site.capture(200000), "沿线地形采样未完成");
+		project.plan = Construction.ordered(RoutePlanner.plan(project.draft, Templates.defaults(), site, 20000));
+		var plan = project.plan;
+		test.assertTrue(plan.issues().stream().noneMatch(Issue::blocking), plan.issues().toString());
+		RoadGeometry.requirePassage(project);
+		for (int y : new int[]{274,261,270}) {
+			test.assertTrue(plan.supports().stream().anyMatch(p -> p.getY() == y), "桥墩未落到 " + y);
+		}
+		for (Cell c : plan.cells()) {
+			test.assertTrue(world.getBlockState(c.pos()).isAir(), "侵入地面 " + c.pos());
+			world.setBlockState(c.pos(), c.state(), Block.NOTIFY_LISTENERS | Block.FORCE_STATE);
+		}
+		for (BlockPos p : plan.supports()) {
+			test.assertTrue(world.getBlockState(p).isOf(Blocks.STONE) && !world.getBlockState(p.up()).isAir(), "支撑脱空 " + p);
+		}
+		for (Cell c : plan.cells()) if (c.state().isOf(Blocks.POWERED_RAIL))
+			world.updateNeighbor(c.pos(), world.getBlockState(c.pos().down()).getBlock(), c.pos().down());
+		test.runAtTick(8, () -> {
+			for (Cell c : plan.cells()) if (c.state().isOf(Blocks.POWERED_RAIL)) {
+				var state = world.getBlockState(c.pos());
+				test.assertTrue(Construction.stable(c,state) && Traction.check(world,c.pos(),state) == Traction.ON,
+						"坡桥接缝轨向或供电异常 " + c.pos());
+			}
+		});
+		for (int sign : new int[]{1,-1}) {
+			var from = sign == 1 ? start.north(3).west() : end.south(3).east();
+			var to = sign == 1 ? end.south(3).west() : start.north(3).east();
+			var cart = new ChestMinecartEntity(world, from.getX()+.5, from.getY()+.125, from.getZ()+.5);
+			cart.setVelocity(0,0,.35 * sign);
+			test.runAtTick(10, () -> test.assertTrue(world.spawnEntity(cart), "无法生成坡桥试车"));
+			for (int tick = 11; tick <= 250; tick++) test.runAtTick(tick, () -> {
+				if (cart.isAlive() && cart.getBlockPos().equals(to)) cart.discard();
+			});
+			test.runAtTick(251, () -> test.assertTrue(cart.isRemoved() && cart.getBlockPos().equals(to),
+					"矿车未沿右轨到达 " + to + "，实际位置 " + cart.getBlockPos()));
+		}
+		test.runAtTick(252, () -> {
+			for (var c : chunks) world.setChunkForced(c.x,c.z,false);
+			test.complete();
+		});
+	}
+
 	@GameTest(templateName=EMPTY_STRUCTURE,tickLimit=2000)
 	public void rebuildThroughHillAndStation(TestContext test) throws Exception {
 		var world=test.getWorld();
