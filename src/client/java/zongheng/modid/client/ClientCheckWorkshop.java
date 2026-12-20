@@ -3,6 +3,7 @@ package zongheng.modid.client;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.util.ScreenshotRecorder;
 import net.minecraft.util.math.BlockPos;
+import org.lwjgl.glfw.GLFW;
 import zongheng.modid.Model.Issue;
 import zongheng.modid.Zongheng;
 import zongheng.modid.template.Templates;
@@ -14,6 +15,7 @@ import java.util.*;
 final class ClientCheckWorkshop {
 	private int stage, delay, age;
 	private Workshop screen;
+	private MapCamera.State beforePan;
 
 	boolean tick(MinecraftClient mc, Editor editor) throws Exception {
 		if (++age > 450) throw new IllegalStateException("工坊测试超时，步骤 "+stage);
@@ -38,9 +40,15 @@ final class ClientCheckWorkshop {
 				if (prior.equals(camera.view(Integer.MAX_VALUE)) || screen.selectedBlock()!=null)
 					throw new IllegalStateException("工坊旋转未生效或拖动误选");
 				click(166,ToolScreen.HEADER+12);
+				beforePan=camera.snapshot();
+				screen.keyPressed(GLFW.GLFW_KEY_A,0,0);
 			}
 			case 2 -> {
+				screen.keyReleased(GLFW.GLFW_KEY_A,0,0);
 				var camera = screen.camera();
+				if (camera.sx(beforePan.x(),beforePan.z())<=camera.sx(camera.x,camera.z) || camera.y!=beforePan.y())
+					throw new IllegalStateException("工坊 A 键未向左平移或改变了网格高度");
+				camera.restore(beforePan);
 				if (camera.detailDistance!=4) throw new IllegalStateException("工坊精细距离没有切换到 4 倍");
 				BlockPos log = new BlockPos(1,0,6);
 				click(camera.px(log),camera.py(log));

@@ -44,6 +44,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 	private ClientCheckShortcuts shortcuts;
 	private ClientCheckProjection projection;
 	private Draft baseline,changed;
+	private MapCamera.State beforePan;
 
 	ClientCheck(Function<MinecraftClient,Editor> open) {
 		this.open=open;
@@ -228,10 +229,40 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				case 83 -> {
 					screenshot(mc,"cells-3d");
 					click(18+3*Math.min(47,(editor.mapW-12)/5),33);
-					wait=4;
-					step++;
+					beforePan=((MapCamera)field("cam")).snapshot();
+					editor.keyPressed(GLFW.GLFW_KEY_W,0,0);
+					editor.keyPressed(GLFW.GLFW_KEY_D,0,0);
+					wait=3;
+					step=85;
+				}
+				case 85 -> {
+					screenshot(mc,"keyboard-pan");
+					editor.keyReleased(GLFW.GLFW_KEY_W,0,0);
+					editor.keyReleased(GLFW.GLFW_KEY_D,0,0);
+					var cam=(MapCamera)field("cam");
+					if (cam.sx(beforePan.x(),beforePan.z())>=cam.sx(cam.x,cam.z)
+							|| cam.sy(beforePan.x(),beforePan.y(),beforePan.z())<=cam.sy(cam.x,cam.y,cam.z))
+						throw new IllegalStateException("W+D 未向右上方平移 3D 视角");
+					editor.keyPressed(GLFW.GLFW_KEY_LEFT_BRACKET,0,0);
+					wait=3;
+					step=84;
 				}
 				case 84 -> {
+					if (!beforePan.equals(((MapCamera)field("cam")).snapshot()))
+						throw new IllegalStateException("松键后仍在移动或视角未能一步恢复");
+					var camera=(MapCamera)field("cam");
+					editor.keyPressed(GLFW.GLFW_KEY_S,0,0);
+					editor.keyReleased(GLFW.GLFW_KEY_S,0,0);
+					if (camera.sy(beforePan.x(),beforePan.y(),beforePan.z())>camera.sy(camera.x,camera.y,camera.z)-1)
+						throw new IllegalStateException("两帧间点按 S 没有平移视角");
+					editor.keyPressed(GLFW.GLFW_KEY_LEFT_BRACKET,0,0);
+					editor.keyPressed(GLFW.GLFW_KEY_SPACE,0,0);
+					editor.keyPressed(GLFW.GLFW_KEY_A,0,0);
+					editor.charTyped('a',0);
+					editor.keyReleased(GLFW.GLFW_KEY_A,0,0);
+					editor.keyPressed(GLFW.GLFW_KEY_ESCAPE,0,0);
+					if (!beforePan.equals(camera.snapshot())) throw new IllegalStateException("点按回退或搜索输入改变了视角");
+					Zongheng.LOGGER.info("纵横客户端测试 · 3D 键盘平移、点按、松键停止、搜索输入和视角回退通过");
 					screenshot(mc,"blocks-3d");
 					if (Boolean.parseBoolean(System.getenv("ZONGHENG_SURFACE_CHECK"))) {
 						var cam=(MapCamera)field("cam");

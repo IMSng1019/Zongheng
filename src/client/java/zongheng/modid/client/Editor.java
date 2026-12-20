@@ -1343,21 +1343,33 @@ final class Editor extends ToolScreen {
 		for (var pane:panes) pane.ground.invalidate(chunk);
 	}
 
+	@Override CameraHistory panHistory() { return active.history; }
+
+	@Override MapCamera panTarget() {
+		if (keyCapture!=-1 || transform.active() || quick>=0 || objects.moving()) return null;
+		return switch (drag) {
+			case IDLE, ROTATE, PAN -> cam;
+			case MIDDLE, COMPASS, RIGHT, DRAW -> moved ? cam : null;
+			default -> null;
+		};
+	}
+
 	@Override
 	void draw() {
 		long now=System.nanoTime();
 		if (previousFrame!=0 && now-previousFrame<250_000_000L)
 			frameMs=frameMs*.93+.07*(now-previousFrame)/1_000_000.0;
 		previousFrame=now;
-		lightweight=adaptive && frameMs>40 && (drag!=Drag.IDLE || now/1_000_000L-lastZoom<220);
 		layoutViews();
+		if (!clickFocus && drag==Drag.IDLE && !modal() && !transform.active() && quick<0) paneAt(mx,my);
+		boolean panning=panWithKeys();
+		lightweight=adaptive && frameMs>40 && (panning || drag!=Drag.IDLE || now/1_000_000L-lastZoom<220);
 		if (localMode && portion!=null) layers.prepare(portion,portionStart);
 		else layers.prepare(compare==Compare.CURRENT?view:null);
 		hint=transform.active()?"X/Y/Z 沿轴 · Shift+Y 水平面 · 输入格数 · 回车确认 · Esc 取消":
 			pen?"左键落点 · Tab 切换折线 · L 定长 · Esc 收笔":
 			rulers.active?"左键测量两点 · 右键撤回 · M 结束并保留 · 视图中清空":
-			"中拖旋转 · Shift 中键定中心 · P 钢笔 · 空格搜索";
-		if (!clickFocus && drag==Drag.IDLE && !modal() && !transform.active() && quick<0) paneAt(mx,my);
+			(cam.orbit?"WASD 平移 · ":"")+"中拖旋转 · Shift 中键定中心 · P 钢笔 · 空格搜索";
 		cross=null;
 		if (multi()) {
 			Pane current=active;

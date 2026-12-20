@@ -25,6 +25,7 @@ abstract class ToolScreen extends Screen {
 	}
 
 	private final List<Action> actions = new ArrayList<>();
+	private final KeyboardPan keyboardPan=new KeyboardPan();
 	private TextFieldWidget field;
 	private String question;
 	private Consumer<String> accept;
@@ -52,6 +53,7 @@ abstract class ToolScreen extends Screen {
 
 	@Override
 	public void removed() {
+		keyboardPan.clear();
 		terrain.close();
 		surfaceModels.close();
 		blockMeshes.close();
@@ -320,6 +322,19 @@ abstract class ToolScreen extends Screen {
 		return accept!=null || commands!=null;
 	}
 
+	MapCamera panTarget() { return null; }
+	CameraHistory panHistory() { return null; }
+
+	private MapCamera activePanTarget() {
+		if (!keyboardPan.active() || modal() || !client.isWindowFocused() || client.getOverlay()!=null
+				|| hasControlDown() || hasShiftDown() || hasAltDown()) return null;
+		return panTarget();
+	}
+
+	boolean panWithKeys() {
+		return keyboardPan.update(activePanTarget(),panHistory(),System.nanoTime());
+	}
+
 	@Override
 	public boolean keyPressed(int key, int scan, int modifiers) {
 		if (commands!=null) {
@@ -338,7 +353,12 @@ abstract class ToolScreen extends Screen {
 			else if (field != null) field.keyPressed(key, scan, modifiers);
 			return true;
 		}
-		return super.keyPressed(key, scan, modifiers);
+		return keyboardPan.press(panTarget(),key,modifiers,System.nanoTime()) || super.keyPressed(key, scan, modifiers);
+	}
+
+	@Override
+	public boolean keyReleased(int key,int scan,int modifiers) {
+		return keyboardPan.release(activePanTarget(),panHistory(),key,System.nanoTime()) || super.keyReleased(key,scan,modifiers);
 	}
 
 	@Override

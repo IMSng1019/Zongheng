@@ -69,6 +69,7 @@ final class Workshop extends ToolScreen {
 	BlockPos selectedBlock() { return mark; }
 	Plan preview() { return trial; }
 	MapCamera camera() { return cam; }
+	@Override MapCamera panTarget() { return cam; }
 
 	void uploadReply(boolean success) {
 		uploading = false;
@@ -189,7 +190,7 @@ final class Workshop extends ToolScreen {
 
 	@Override
 	void draw() {
-		hint="左拖旋转 · 右拖平移 · 滚轮缩放 · 单击选块，Shift 单击标记另一个角";
+		hint="左拖旋转 · WASD 或右拖平移 · 滚轮缩放 · 单击选块，Shift 单击标记另一个角";
 		text(shorten("模板工坊 · "+name,mapW-58),52,8,WHITE);
 		button(mapW+4,3,sideW-9,"返回规划图",false,this::close);
 		cam.detailDistance=parent.detailDistance();
@@ -198,6 +199,10 @@ final class Workshop extends ToolScreen {
 		if (scene!=null && fit) {
 			cam.fit(scene.bounds());
 			fit=false;
+		}
+		if (panWithKeys()) {
+			hits=List.of();
+			if (pressed>=0) moved=true;
 		}
 		cam.grid(g,(int)Math.round(cam.y));
 		if (scene!=null) scene.render(this,cam,models,clip,clearance);
