@@ -12,6 +12,7 @@ import org.joml.Matrix4f;
 import java.util.Collection;
 
 final class MapCamera {
+	static final int SURFACE_RADIUS=192;
 	private static final double UP=Math.PI/2;
 	private static final double MIN_ZOOM=.000001;
 	private static final double NEAR=.04;
@@ -374,7 +375,7 @@ final class MapCamera {
 		double extent=alongX?Math.abs(ca)*w+Math.abs(sa)*extentHeight():Math.abs(sa)*w+Math.abs(ca)*extentHeight();
 		if (perspective()) extent*=2;
 		// Allow for elevated terrain in orbit, but never walk arbitrarily far outside the loaded area.
-		return Math.min(192, (int)Math.ceil((extent / (2*zoom) + (orbit ? 16 : 0)) / stride) + 1);
+		return Math.min(SURFACE_RADIUS, (int)Math.ceil((extent / (2*zoom) + (orbit ? 16 : 0)) / stride) + 1);
 	}
 
 	int gridStep() {

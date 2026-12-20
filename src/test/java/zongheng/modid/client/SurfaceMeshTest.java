@@ -1,13 +1,63 @@
 package zongheng.modid.client;
 
+import net.minecraft.Bootstrap;
+import net.minecraft.SharedConstants;
+import net.minecraft.block.Blocks;
 import net.minecraft.client.render.BufferBuilder;
 import net.minecraft.client.render.VertexFormat;
 import net.minecraft.client.render.VertexFormats;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class SurfaceMeshTest {
+	@BeforeAll static void bootstrap() {
+		SharedConstants.createGameVersion();
+		Bootstrap.initialize();
+	}
+
+	@Test void aLoadedLowerNeighborExposesTheWallButNeverTheBuriedBlock() {
+		var wall=SurfaceView.Column.scan(67,-64,y->Blocks.BRICKS.getDefaultState());
+		var ground=SurfaceView.Column.scan(63,-64,y->Blocks.GRASS_BLOCK.getDefaultState());
+		var unknown=SurfaceView.Column.UNKNOWN;
+		assertEquals(67,wall.lowest(unknown,unknown,unknown,unknown));
+		assertEquals(64,wall.lowest(unknown,ground,unknown,unknown));
+		assertEquals(63,ground.lowest(wall,wall,wall,wall));
+	}
+
+	@Test void foliageAndGrassRevealTheSurfaceButWaterAndRoofsStopTheScan() {
+		var tree=SurfaceView.Column.scan(67,-64,y->switch(y) {
+			case 67,66 -> Blocks.OAK_LEAVES.getDefaultState();
+			case 65 -> Blocks.AIR.getDefaultState();
+			case 64 -> Blocks.SHORT_GRASS.getDefaultState();
+			case 63 -> Blocks.GRASS_BLOCK.getDefaultState();
+			default -> throw new AssertionError("underground read at "+y);
+		});
+		assertEquals(63,tree.cover());
+		for (var barrier:new net.minecraft.block.Block[]{Blocks.STONE,Blocks.WATER,Blocks.STONE_SLAB,Blocks.GLASS}) {
+			var roof=SurfaceView.Column.scan(62,-64,y->{
+				assertEquals(62,y);
+				return barrier.getDefaultState();
+			});
+			assertEquals(62,roof.cover());
+		}
+	}
+
+	@Test void onlyNormalDetailViewsUseTexturedTerrain() {
+		var cam=new MapCamera();
+		cam.layout(285,198);
+		var clip=new Clip();
+		cam.zoom=4.9;
+		assertFalse(SurfaceMesh.detailed(cam,clip));
+		cam.zoom=5;
+		assertTrue(SurfaceMesh.detailed(cam,clip));
+		cam.orbit=true;
+		assertTrue(SurfaceMesh.detailed(cam,clip));
+		clip.cutAt(60);
+		assertFalse(SurfaceMesh.detailed(cam,clip));
+	}
+
 	@Test void adjacentEqualTilesMergeWithoutCrossingGapsHeightsOrColors() {
 		var buffer=new BufferBuilder(256);
 		buffer.begin(VertexFormat.DrawMode.QUADS,VertexFormats.POSITION_COLOR);

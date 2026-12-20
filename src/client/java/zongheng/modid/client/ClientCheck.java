@@ -32,7 +32,7 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 	private Editor editor;
 	private int step, wait, age;
 	private String world;
-	private BlockPos barrier;
+	private BlockPos barrier,surfaceWall;
 	private BlockPos breakAt;
 	private net.minecraft.block.BlockState original;
 	private ChestMinecartEntity eastbound, northbound;
@@ -224,9 +224,44 @@ final class ClientCheck implements net.fabricmc.fabric.api.client.event.lifecycl
 				}
 				case 84 -> {
 					screenshot(mc,"blocks-3d");
+					if (Boolean.parseBoolean(System.getenv("ZONGHENG_SURFACE_CHECK"))) {
+						var cam=(MapCamera)field("cam");
+						cam.zoom=12;
+						surfaceWall=new BlockPos((int)cam.x+5,-59,(int)cam.z-2);
+						editor.layers.grid=false;
+						var server=mc.getServer();
+						fixture=server.submit(()->{
+							if (!world.equals(server.getSaveProperties().getLevelName())) throw new IllegalStateException("test world changed");
+							ClientCheckSurface.build(server.getOverworld(),surfaceWall);
+						});
+						step=230;
+						wait=15;
+						return;
+					}
 					checkNavigation(mc);
 					step=220;
 					wait=7;
+				}
+				case 230,231,232 -> {
+					if (!fixture.isDone()) return;
+					fixture.join();
+					var cam=(MapCamera)field("cam");
+					screenshot(mc,step==230?"surface-3d":step==231?"surface-updated":"surface-perspective");
+					ClientCheckSurface.check(mc,editor,cam,surfaceWall,step!=230);
+					if (step==230) {
+						var server=mc.getServer();
+						fixture=server.submit(()->{
+							if (!world.equals(server.getSaveProperties().getLevelName())) throw new IllegalStateException("test world changed");
+							server.getOverworld().setBlockState(surfaceWall,Blocks.LAPIS_BLOCK.getDefaultState());
+						});
+					} else if (step==231) cam.projection(true);
+					else ((Clip)field("clip")).cutAt(surfaceWall.getY()-1);
+					step++;
+					wait=15;
+				}
+				case 233 -> {
+					screenshot(mc,"surface-cutaway");
+					passed(mc);
 				}
 				case 220 -> {
 					screenshot(mc,"editor-views");

@@ -14,15 +14,18 @@ import java.util.function.Consumer;
 final class MapMesh implements AutoCloseable {
 	private VertexBuffer buffer;
 
-	void build(RenderLayer layer,Consumer<BufferBuilder> emit) {
+	boolean empty() { return buffer==null; }
+
+	int build(RenderLayer layer,Consumer<BufferBuilder> emit) {
 		var builder=Tessellator.getInstance().getBuffer();
 		builder.begin(layer.getDrawMode(),layer.getVertexFormat());
 		emit.accept(builder);
 		var data=builder.endNullable();
 		if (data==null) {
 			close();
-			return;
+			return 0;
 		}
+		int bytes=data.getParameters().getVertexBufferSize();
 		if (buffer==null) buffer=new VertexBuffer(VertexBuffer.Usage.STATIC);
 		buffer.bind();
 		try {
@@ -30,6 +33,7 @@ final class MapMesh implements AutoCloseable {
 		} finally {
 			VertexBuffer.unbind();
 		}
+		return bytes;
 	}
 
 	static Matrix4f pose(DrawContext g) {

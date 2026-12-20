@@ -12,6 +12,10 @@ import net.minecraft.world.chunk.WorldChunk;
 
 /** A small margin allows camera motion without resampling all loaded columns each frame. */
 final class SurfaceMesh implements AutoCloseable {
+	static boolean detailed(MapCamera cam,Clip clip) {
+		return cam.blockScale() && !clip.cutaway();
+	}
+
 	record Area(int x,int z,int rx,int rz,int stride,int ceiling) {
 		private static int aligned(double coord,int stride) {
 			return (int)Math.floor(coord/stride)*stride;
@@ -20,7 +24,8 @@ final class SurfaceMesh implements AutoCloseable {
 		static Area around(MapCamera cam,Clip clip) {
 			int step=cam.surfaceStride();
 			return new Area(aligned(cam.x,step),aligned(cam.z,step),
-				Math.min(192,cam.surfaceRadius(true,step)+8),Math.min(192,cam.surfaceRadius(false,step)+8),
+				Math.min(MapCamera.SURFACE_RADIUS,cam.surfaceRadius(true,step)+8),
+				Math.min(MapCamera.SURFACE_RADIUS,cam.surfaceRadius(false,step)+8),
 				step,clip.cutaway()?clip.ceiling():Integer.MAX_VALUE);
 		}
 
@@ -45,6 +50,12 @@ final class SurfaceMesh implements AutoCloseable {
 		var current=MinecraftClient.getInstance().world;
 		if (current==null) return;
 		screen.g.draw();
+		boolean detail=detailed(cam,clip);
+		if (!detail || !screen.surfaceModels.prepare(current,cam)) overview(screen,cam,clip,current);
+		if (detail) screen.surfaceModels.draw(screen.g,cam);
+	}
+
+	private void overview(ToolScreen screen,MapCamera cam,Clip clip,ClientWorld current) {
 		var layer=RenderLayer.getGui();
 		if (world!=current || epoch!=current.getTime()/10 || area==null || !area.covers(cam,clip)) {
 			world=current;

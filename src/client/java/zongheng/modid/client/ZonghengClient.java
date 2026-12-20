@@ -15,6 +15,7 @@ import net.minecraft.resource.ResourceManager;
 import net.minecraft.resource.ResourceType;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.ChunkPos;
 import org.lwjgl.glfw.GLFW;
 import zongheng.modid.Model.*;
@@ -32,7 +33,10 @@ public final class ZonghengClient implements ClientModInitializer {
 		ResourceManagerHelper.get(ResourceType.CLIENT_RESOURCES).registerReloadListener(new SimpleSynchronousResourceReloadListener() {
 			@Override public Identifier getFabricId() { return Zongheng.id("planner_meshes"); }
 			@Override public void reload(ResourceManager manager) {
-				if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) screen.blockMeshes.close();
+				if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) {
+					screen.blockMeshes.close();
+					screen.surfaceModels.close();
+				}
 			}
 		});
 		ClientChunkEvents.CHUNK_LOAD.register((world,chunk)->invalidateTerrain(chunk.getPos()));
@@ -84,7 +88,15 @@ public final class ZonghengClient implements ClientModInitializer {
 	}
 
 	private static void invalidateTerrain(ChunkPos chunk) {
-		if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) screen.invalidateTerrain(chunk);
+		if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen) {
+			screen.invalidateTerrain(chunk);
+			screen.surfaceModels.invalidate(chunk.getCenterX(),chunk.getCenterZ(),9);
+		}
+	}
+
+	public static void surfaceChanged(BlockPos pos) {
+		if (MinecraftClient.getInstance().currentScreen instanceof ToolScreen screen)
+			screen.surfaceModels.invalidate(pos.getX(),pos.getZ(),1);
 	}
 
 	public static void onToolbarSlot() {

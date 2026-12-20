@@ -40,6 +40,7 @@ abstract class ToolScreen extends Screen {
 	int mapW, mapH, sideW, scroll, mx, my;
 	DrawContext g;
 	final SurfaceMesh terrain=new SurfaceMesh();
+	final SurfaceModels surfaceModels=new SurfaceModels();
 	final BlockMeshes blockMeshes=new BlockMeshes();
 	String hint;
 
@@ -52,6 +53,7 @@ abstract class ToolScreen extends Screen {
 	@Override
 	public void removed() {
 		terrain.close();
+		surfaceModels.close();
 		blockMeshes.close();
 		super.removed();
 	}
@@ -78,6 +80,7 @@ abstract class ToolScreen extends Screen {
 	@Override
 	public final void render(DrawContext context, int mouseX, int mouseY, float delta) {
 		g = context;
+		surfaceModels.beginFrame();
 		actions.clear();
 		mx = mouseX;
 		my = mouseY;
